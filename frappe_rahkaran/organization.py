@@ -28,7 +28,18 @@ def ensure_employee_issue_role():
 	permission = frappe.get_doc("Custom DocPerm", name)
 	for field in ("read", "create", "write"):
 		permission.set(field, 1)
-	for field in ("delete", "submit", "cancel", "amend", "print", "email", "export", "share", "report", "select"):
+	for field in (
+		"delete",
+		"submit",
+		"cancel",
+		"amend",
+		"print",
+		"email",
+		"export",
+		"share",
+		"report",
+		"select",
+	):
 		if permission.meta.has_field(field):
 			permission.set(field, 0)
 	permission.save(ignore_permissions=True)
@@ -45,7 +56,20 @@ def ensure_employee_issue_role():
 		)
 	communication_permission = frappe.get_doc("Custom DocPerm", communication_permission_name)
 	communication_permission.read = 1
-	for field in ("create", "write", "delete", "submit", "cancel", "amend", "print", "email", "export", "share", "report", "select"):
+	for field in (
+		"create",
+		"write",
+		"delete",
+		"submit",
+		"cancel",
+		"amend",
+		"print",
+		"email",
+		"export",
+		"share",
+		"report",
+		"select",
+	):
 		if communication_permission.meta.has_field(field):
 			communication_permission.set(field, 0)
 	communication_permission.save(ignore_permissions=True)
@@ -60,7 +84,20 @@ def ensure_employee_issue_role():
 		support_permission_name = add_permission("Communication", "Support Team", 0, "read")
 	support_permission = frappe.get_doc("Custom DocPerm", support_permission_name)
 	support_permission.read = 1
-	for field in ("create", "write", "delete", "submit", "cancel", "amend", "print", "email", "export", "share", "report", "select"):
+	for field in (
+		"create",
+		"write",
+		"delete",
+		"submit",
+		"cancel",
+		"amend",
+		"print",
+		"email",
+		"export",
+		"share",
+		"report",
+		"select",
+	):
 		if support_permission.meta.has_field(field):
 			support_permission.set(field, 0)
 	support_permission.save(ignore_permissions=True)
@@ -70,7 +107,11 @@ def sync_existing_employee_issue_roles():
 	"""Grant the app role only to users linked from standard Employee records."""
 	user_ids = set(frappe.get_all("Employee", filters={"user_id": ["!=", ""]}, pluck="user_id"))
 	for user_id in user_ids:
-		if user_id and frappe.db.exists("User", user_id) and EMPLOYEE_ISSUE_ROLE not in frappe.get_roles(user_id):
+		if (
+			user_id
+			and frappe.db.exists("User", user_id)
+			and EMPLOYEE_ISSUE_ROLE not in frappe.get_roles(user_id)
+		):
 			frappe.get_doc("User", user_id).add_roles(EMPLOYEE_ISSUE_ROLE)
 
 
@@ -83,18 +124,25 @@ def sync_employee_issue_role(doc, method=None):
 		user_doc = frappe.get_doc("User", new_user)
 		if EMPLOYEE_ISSUE_ROLE not in frappe.get_roles(new_user):
 			user_doc.add_roles(EMPLOYEE_ISSUE_ROLE)
-	if old_user and old_user != new_user and not frappe.db.exists("Employee", {"user_id": old_user}):
+	if old_user and old_user != new_user and not frappe.db.exists(
+		"Employee", {"user_id": old_user}
+	):
 		_remove_role(old_user)
 
 
 def remove_employee_issue_role(doc, method=None):
 	user_id = doc.user_id
-	if user_id and len(frappe.get_all("Employee", filters={"user_id": user_id}, pluck="name", limit=2)) == 1:
+	if user_id and len(
+		frappe.get_all("Employee", filters={"user_id": user_id}, pluck="name", limit=2)
+	) == 1:
 		_remove_role(user_id)
 
 
 def _remove_role(user_id):
-	if not frappe.db.exists("User", user_id) or EMPLOYEE_ISSUE_ROLE not in frappe.get_roles(user_id):
+	if (
+		not frappe.db.exists("User", user_id)
+		or EMPLOYEE_ISSUE_ROLE not in frappe.get_roles(user_id)
+	):
 		return
 	frappe.get_doc("User", user_id).remove_roles(EMPLOYEE_ISSUE_ROLE)
 

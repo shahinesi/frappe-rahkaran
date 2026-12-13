@@ -1,8 +1,8 @@
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
-from unittest.mock import patch
 from frappe.client import get as client_get
 from frappe.client import get_list as client_get_list
 from frappe.tests.utils import FrappeTestCase
@@ -14,7 +14,11 @@ class TestIssuePermissions(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
 		cls.company = frappe.get_all("Company", pluck="name", limit=1)[0]
-		cls.gender = "Male" if frappe.db.exists("Gender", "Male") else frappe.get_all("Gender", pluck="name", limit=1)[0]
+		cls.gender = (
+			"Male"
+			if frappe.db.exists("Gender", "Male")
+			else frappe.get_all("Gender", pluck="name", limit=1)[0]
+		)
 
 	def setUp(self):
 		self.token = uuid4().hex[:10]
@@ -108,7 +112,9 @@ class TestIssuePermissions(FrappeTestCase):
 			self.assertEqual(client_get("Issue", own_issue.name)["name"], own_issue.name)
 			with self.assertRaises(frappe.PermissionError):
 				client_get("Issue", other_issue.name)
-			self.assertEqual(client_get("Communication", own_communication.name)["name"], own_communication.name)
+			self.assertEqual(
+				client_get("Communication", own_communication.name)["name"], own_communication.name
+			)
 			with self.assertRaises(frappe.PermissionError):
 				client_get("Communication", other_communication.name)
 			communications = set(frappe.get_list("Communication", pluck="name"))
@@ -138,7 +144,7 @@ class TestIssuePermissions(FrappeTestCase):
 		outsider = self._user("outsider")
 		manager_employee = self._employee("manager", manager)
 		direct_employee = self._employee("direct", direct_user, manager_employee.name)
-		indirect_employee = self._employee("indirect", indirect_user, direct_employee.name)
+		self._employee("indirect", indirect_user, direct_employee.name)
 		self._employee("outsider", outsider)
 		direct_issue = self._issue(direct_user)
 		indirect_issue = self._issue(indirect_user)
@@ -173,8 +179,14 @@ class TestIssuePermissions(FrappeTestCase):
 		unrelated_communication = self._communication()
 		self.assertTrue(frappe.has_permission("Issue", "read", doc=issue, user=support))
 		self.assertTrue(frappe.has_permission("Issue", "write", doc=issue, user=support))
-		self.assertTrue(frappe.has_permission("Communication", "read", doc=issue_communication, user=support))
-		self.assertFalse(frappe.has_permission("Communication", "read", doc=unrelated_communication, user=support))
+		self.assertTrue(
+			frappe.has_permission("Communication", "read", doc=issue_communication, user=support)
+		)
+		self.assertFalse(
+			frappe.has_permission(
+				"Communication", "read", doc=unrelated_communication, user=support
+			)
+		)
 		self.assertTrue(frappe.has_permission("Issue", "read", doc=issue, user=admin))
 		self.assertTrue(frappe.has_permission("Issue", "write", doc=issue, user=admin))
 		self.assertEqual(frappe.db.get_value("Employee", employee.name, "user_id"), employee_user)

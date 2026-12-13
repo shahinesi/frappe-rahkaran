@@ -1,20 +1,17 @@
-# API
+# API عمومی اپ
 
-همهٔ مسیرها از REST استاندارد Frappe با `POST /api/method/<method>` فراخوانی می‌شوند و System Manager لازم دارند.
+تمام متدها Whitelist شده‌اند و نقش System Manager لازم دارند.
 
-| Method | پارامتر | کار |
-|---|---|---|
-| `frappe_rahkaran.api.test_connection` | — | بررسی اتصال و ستون‌های View بدون برگرداندن دادهٔ کارکنان |
-| `frappe_rahkaran.api.sync` | `dry_run` (پیش‌فرض 0) | اجرای دستی یا شبیه‌سازی Sync |
-| `frappe_rahkaran.api.retry_failed_sync` | `log_name`, `dry_run` | Retry اجرای ناموفق |
+| Method | کاربرد |
+|---|---|
+| `frappe_rahkaran.api.status` | وضعیت پالایش‌شده اتصال |
+| `frappe_rahkaran.api.test_login` | احراز هویت اجباری |
+| `frappe_rahkaran.api.connect` | فعال‌سازی اتصال و Login |
+| `frappe_rahkaran.api.test_connection` | آزمون Login |
+| `frappe_rahkaran.api.inspect_employee_report` | اعتبارسنجی ساختار گزارش کارکنان |
+| `frappe_rahkaran.api.inspect_organization_report` | اعتبارسنجی ساختار گزارش ساختار |
+| `frappe_rahkaran.api.sync` | Sync یا Dry Run با `dry_run=1` |
+| `frappe_rahkaran.api.retry_failed_sync` | تکرار یک Sync ناموفق با `log_name` |
+| `frappe_rahkaran.api.disconnect` | قطع اتصال و حذف نشست Cache |
 
-نمونه:
-
-```http
-POST /api/method/frappe_rahkaran.api.sync
-Content-Type: application/json
-
-{"dry_run": 1}
-```
-
-پاسخ Sync شامل موفقیت، شناسهٔ Log و شمارنده‌هاست و هیچ ردیف خام یا secret برنمی‌گرداند. دسترسی به Issue با APIهای استاندارد Frappe از Hookهای permission عبور می‌کند؛ endpoint اختصاصی دورزننده‌ای تعریف نشده است.
+Password، Cookie و ردیف خام گزارش از Status برگردانده نمی‌شوند. Inspect متادیتای عنوان/ستون/تعداد ردیف را برمی‌گرداند.

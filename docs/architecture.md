@@ -1,20 +1,25 @@
 # معماری
 
-## اجزای استاندارد
+## زنجیرهٔ اتصال
 
-- تیکت، پاسخ، وضعیت، تاریخچه، اولویت، نوع و SLA همگی روی DocType اصلی `Issue` و امکانات `Support` در ERPNext می‌مانند.
-- پاسخ و پیگیری از Communication/Comment و تاریخچهٔ خود Issue استفاده می‌کنند؛ چرخهٔ استاندارد وضعیت Issue دست‌نخورده می‌ماند.
-- ساختار کارکنان روی `Employee` می‌ماند؛ `Employee.user_id` کارمند را به کاربر وصل می‌کند و `Employee.reports_to` مدیر مستقیم را ثبت می‌کند.
-- اپ فقط دو Custom Field تعریف می‌کند: شناسهٔ پایدار کارمند در راهکاران روی Employee و Employee مالک Issue. شناسهٔ خارجی مخفی و فقط‌خواندنی است؛ اتصال Issue نیز توسط سرور تعیین می‌شود.
-- نقش محدود `Rahkaran Employee` فقط مجوز پایهٔ read/create/write برای Issue فراهم می‌کند تا hookهای سطری Frappe بتوانند دسترسی را محدود کنند. فقط Userهای لینک‌شده به Employee این نقش را می‌گیرند؛ نقش Support Team هرگز خودکار تخصیص نمی‌یابد.
-- دو DocType اپ برای تنظیمات اتصال/نگاشت و تاریخچهٔ اجرا وجود دارد. هیچ دادهٔ سازمانی موازی ایجاد نمی‌شود.
+`Rahkaran Settings → SessionLogin Adapter → Frappe Cache/Lock → HTTP Client → Reporting Response Validator → Employee Synchronization → ERPNext`
 
-## مرز اتصال
+تمام درخواست‌های Reporting از Client مرکزی می‌گذرند. API Version در سورس مرجع مشخص نشده و Connector نسخه‌ای را ادعا نمی‌کند. Base URL روی HTTPS اعتبارسنجی می‌شود، redirect خودکار غیرفعال است و TLS verify پیش‌فرض requests دست‌نخورده باقی می‌ماند.
 
-اپ فقط از یک View در SQL Server می‌خواند. نام schema، view و ستون‌ها اعتبارسنجی و quote می‌شوند؛ مقدار سقف ردیف با پارامتر ODBC ارسال می‌شود. هیچ دستور نوشتن یا SQL آزاد پیکربندی‌شده اجرا نمی‌شود. سطح دسترسی فقط‌خواندنی باید در خود حساب SQL نیز اعمال شود.
+## بخش‌های اپ
 
-## یافتهٔ Audit اولیه
+- `auth/crypto.py`: رمزنگاری RSA PKCS#1 v1.5 و Hex بزرگ.
+- `auth/session_login.py`: دریافت Challenge، استخراج Session ID و RSA key، Login و گرفتن Cookie.
+- `auth/session_manager.py`: نشست موقت Cache، قفل بین‌پردازه‌ای، انقضای قراردادی ۳۰ دقیقه و نوسازی پیش از ۶۰ ثانیه.
+- `client/http_client.py`: HTTPS، Timeout، سقف ۸ MiB، Retry محدود، re-login فقط یک‌بار پس از 401/403.
+- `reporting/report_client.py`: اعتبارسنجی Title/Headers/Rows، حداکثر ۵۰ بخش، ۱۰۰ ستون و ۲۰٬۰۰۰ ردیف در هر بخش.
+- `sync/service.py`: نگاشت صریح و قابل تنظیم به Employee/User استاندارد؛ هیچ نام ستون مشخصی فرض نمی‌شود.
+- `permissions/issue.py`: دسترسی سمت سرور به Issue استاندارد با Employee.reports_to.
 
-در شاخه‌های `develop` مخازن `erpnext-persian` و `helpdesk-persian` و فایل‌های کاندید و عملیات موجود در `/srv/office-staging` موردی با نام Rahkaran، اتصال SQL Server یا RDL یافت نشد. مخزن `frappe-rahkaran` در زمان بررسی هیچ ref قابل دریافت نداشت. بنابراین قابلیت موجودی برای انتقال پیدا نشد و ساختار View یا نگاشت ستون‌ها باید از منبع واقعی راهکاران دریافت شود. فایل‌ها و منطق مالی/Insights وارد اپ نشده‌اند.
+## محدودیت داده
 
-Helpdesk فعلی هنوز روی Stage و Production نصب است. اپ جدید هیچ import، Hook، DocType یا dependency از آن ندارد. انتقال دادهٔ تاریخی `HD Ticket` به `Issue` باید جداگانه با نگاشت فیلد و حفظ Communicationها طراحی و آزموده شود؛ این اپ خودکار تیکت‌های قدیمی را تغییر نمی‌دهد.
+کد گزارش‌ها و نام ستون‌های زنده تأیید نشده‌اند. برای همین مسیر گزارش پیش‌فرض خالی است، Inspect فقط ساختار عمومی را نمایش می‌دهد و Sync تا تنظیم مسیر، عنوان بخش و نگاشت ستون‌ها انجام نمی‌شود. گزارش ساختار سازمانی در این نسخه فقط قابل Inspect است؛ تبدیل آن به Department/Designation و تعیین مدیران تا تأیید قرارداد گزارش پیاده‌سازی نشده است.
+
+## Issue
+
+تیکت، وضعیت و تاریخچه از DocType استاندارد ERPNext `Issue` استفاده می‌کنند. اپ DocType تیکت جداگانه نمی‌سازد و Support Team را خودکار به کاربران عادی نمی‌دهد. Hookهای Issue و Communication در Frappe سطح Query و دسترسی سند را محدود می‌کنند.
