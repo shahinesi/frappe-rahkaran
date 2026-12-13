@@ -11,19 +11,33 @@ fixtures = [
 	{
 		"dt": "Custom Field",
 		"filters": [
-			["name", "in", ["Employee-custom_rahkaran_employee_id", "Issue-custom_rahkaran_employee"]]
+			[
+				"name",
+				"in",
+				[
+					"Employee-custom_rahkaran_employee_id",
+					"User-custom_rahkaran_managed",
+					"Department-custom_rahkaran_department_id",
+					"Designation-custom_rahkaran_designation_id",
+					"Issue-custom_rahkaran_employee",
+				],
+			],
 		],
 	}
 ]
 
 permission_query_conditions = {
 	"Issue": "frappe_rahkaran.permissions.issue.get_issue_permission_query_conditions",
-	"Communication": "frappe_rahkaran.permissions.issue.get_communication_permission_query_conditions",
+	"Communication": (
+		"frappe_rahkaran.permissions.issue.get_communication_permission_query_conditions"
+	),
+	"Comment": "frappe_rahkaran.permissions.issue.get_comment_permission_query_conditions",
 }
 
 has_permission = {
 	"Issue": "frappe_rahkaran.permissions.issue.has_issue_permission",
 	"Communication": "frappe_rahkaran.permissions.issue.has_communication_permission",
+	"Comment": "frappe_rahkaran.permissions.issue.has_comment_permission",
 }
 
 doc_events = {
@@ -44,10 +58,4 @@ doctype_js = {
 
 after_install = "frappe_rahkaran.install.after_install"
 after_migrate = "frappe_rahkaran.install.after_migrate"
-
-scheduler_events = {
-	"cron": {
-		"*/5 * * * *": ["frappe_rahkaran.sync.service.sync_if_due"],
-	}
-}
 

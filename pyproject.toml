@@ -1,11 +1,11 @@
 [project]
 name = "frappe_rahkaran"
 authors = [{ name = "Shahin Eskandari" }]
-description = "Rahkaran employee synchronization and secure ERPNext Issue access"
+description = "Rahkaran API connector for Frappe and ERPNext"
 requires-python = ">=3.14"
 readme = "README.md"
 dynamic = ["version"]
-dependencies = ["pyodbc>=5.1,<6"]
+dependencies = []
 
 [build-system]
 requires = ["flit_core >=3.4,<4"]

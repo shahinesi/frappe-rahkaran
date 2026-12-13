@@ -1,6 +1,10 @@
 import frappe
 
-from frappe_rahkaran.organization import ensure_employee_issue_role, sync_existing_employee_issue_roles
+from frappe_rahkaran.doctype.rahkaran_settings.rahkaran_settings import reconcile_schedule
+from frappe_rahkaran.organization import (
+	ensure_employee_issue_role,
+	sync_existing_employee_issue_roles,
+)
 
 
 def after_install():
@@ -9,6 +13,7 @@ def after_install():
 	if not frappe.db.exists("Rahkaran Settings", "Rahkaran Settings"):
 		frappe.get_doc({"doctype": "Rahkaran Settings"}).insert(ignore_permissions=True)
 	sync_existing_employee_issue_roles()
+	reconcile_schedule()
 
 
 def after_migrate():
@@ -16,3 +21,5 @@ def after_migrate():
 	if frappe.db.exists("DocType", "Issue"):
 		ensure_employee_issue_role()
 		sync_existing_employee_issue_roles()
+	if frappe.db.exists("Rahkaran Settings", "Rahkaran Settings"):
+		reconcile_schedule()

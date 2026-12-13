@@ -1,30 +1,35 @@
-# اپ راهکاران برای ERPNext
+# اتصال Rahkaran برای Frappe و ERPNext
 
-اپ `frappe_rahkaran` افزونه‌ای مستقل برای ERPNext است. این اپ ساختار کارکنان را از یک نمای فقط‌خواندنی SQL Server به DocType استاندارد `Employee` همگام می‌کند و دسترسی کارکنان و مدیران به DocType استاندارد `Issue` را در سمت سرور محدود می‌کند.
+`frappe_rahkaran` یک اپ مستقل Frappe برای احراز هویت با Rahkaran ERP، دریافت گزارش‌های JSON و همگام‌سازی کنترل‌شده با DocTypeهای استاندارد ERPNext و HRMS است.
 
-هیچ DocType تیکت جدیدی نمی‌سازد و به Frappe Helpdesk وابستگی ندارد. Helpdesk نصب‌شده تا زمان اعتبارسنجی جایگزین و تصمیم جداگانه برای انتقال داده‌ها باید باقی بماند.
+## معماری
 
-## وضعیت
-
-این شاخه برای ERPNext/Frappe v17 توسعه یافته است. نصب و Migration روی Stage فقط پس از بررسی Backup، وابستگی‌ها و مسیر Rollback انجام می‌شود. اتصال واقعی SQL Server و آزمون‌های دسترسی باید در محیط مجاز اجرا شوند؛ موفقیت آن‌ها بدون اجرای واقعی گزارش نمی‌شود.
-
-## راهنما
-
-- [معماری](docs/architecture.md)
-- [نصب و تنظیم](docs/setup.md)
-- [همگام‌سازی](docs/sync.md)
-- [مدل Permission](docs/permissions.md)
-- [تست](docs/testing.md)
-- [ارتقا و بازگشت](docs/upgrade-rollback.md)
-- [API](docs/api.md)
-- [وابستگی‌ها](docs/dependencies.md)
-
-## نصب با Bench
-
-```bash
-bench get-app --branch main frappe_rahkaran https://github.com/shahinesi/frappe-rahkaran
-bench --site <stage-site> install-app frappe_rahkaran
-bench --site <stage-site> migrate
+```text
+Rahkaran Settings → SessionLogin → Session Manager → API Client
+                 → Reporting API → Employee / User / Department / Designation
 ```
 
-اپ روی سایت آزمایشی یا Stage جدا از Production نصب شود. پیش از Migration، از دیتابیس و فایل‌های سایت Backup بگیرید. این پروژه هیچ دستور حذف Helpdesk یا تغییر Production ارائه نمی‌کند.
+احراز هویت بر پایه دریافت Session و کلید RSA، رمزنگاری رمز عبور با RSA PKCS#1 v1.5 و نگهداری Cookie نشست در Cache است. گزارش‌ها از `ExportReportToJson` دریافت می‌شوند. مسیرها و نگاشت ستون‌ها در تنظیمات قابل تغییرند.
+
+## قابلیت‌ها
+
+- تنظیمات Singleton با فیلد رمز عبور امن Frappe و دسترسی محدود به System Manager
+- مدیریت نشست، Timeout، نوسازی و احراز هویت مجدد محدود
+- آزمون Login و دریافت گزارش بدون ثبت دادهٔ خام یا Secret در Log
+- Dry Run و Sync تکرارپذیر با گزارش اجرا و قفل هم‌زمانی
+- همگام‌سازی روی Employee و User استاندارد؛ پشتیبانی از Department، Designation و `reports_to` در صورت تأیید نگاشت منبع
+- مجوزهای سمت سرور برای Issue استاندارد ERPNext در صورت نصب ERPNext
+
+گزارش‌ها و ستون‌های Rahkaran باید با پاسخ واقعی همان استقرار تأیید شوند. مسیرهای پیش‌فرض نمونه‌اند و تا زمان آزمون اتصال، تأییدشده محسوب نمی‌شوند. این اپ به دیتابیس SQL Server یا ODBC وصل نمی‌شود.
+
+## نصب عمومی
+
+اپ را از شاخهٔ انتشار سازگار با نسخهٔ Frappe/ERPNext خود دریافت و با Bench نصب کنید. پیش از Migration، سازگاری نسخه‌ها و Backup قابل بازیابی را بررسی کنید.
+
+```bash
+bench get-app frappe_rahkaran https://github.com/shahinesi/frappe-rahkaran
+bench --site <site-name> install-app frappe_rahkaran
+bench --site <site-name> migrate
+```
+
+جزئیات تنظیم اتصال، امنیت، Sync، API و تست در [مستندات](docs/architecture.md) آمده است. اتصال زنده و Sync واقعی فقط پس از ارائهٔ Credential و تأیید قرارداد گزارش قابل اعلام است.

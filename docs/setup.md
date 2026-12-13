@@ -1,54 +1,28 @@
-# نصب و تنظیم
+# نصب و تنظیم اتصال
 
-## نصب روی Stage
+## نصب
 
-1. نسخهٔ Frappe و ERPNext، وابستگی‌های سیستم‌عامل و سلامت سایت Stage را ثبت کنید.
-2. از دیتابیس، فایل‌های عمومی و خصوصی و تنظیم سایت Backup قابل‌بازیابی بگیرید.
-3. تصویر Stage را با اپ و درایور ODBC موردنیاز بسازید؛ قبل از دسترسی به شبکهٔ SQL Server، package و Driver را داخل همان تصویر بررسی کنید.
-4. اپ را روی سایت Stage نصب و سپس Migration را اجرا کنید. ابتدا روی سایت بازیابی/آزمایشی اجرا شود.
-5. Backup و image قبلی را نگه دارید تا بازگشت از طریق image قبلی یا restore ممکن باشد.
+1. نسخهٔ Frappe، ERPNext و Python را با محدودهٔ سازگاری بسته تطبیق دهید.
+2. از سایت و فایل‌هایش Backup قابل‌خواندن تهیه کنید و مسیر بازگشت را مشخص کنید.
+3. اپ را با Bench دریافت کنید و روی سایت موردنظر نصب کنید:
 
 ```bash
-bench get-app --branch main frappe_rahkaran https://github.com/shahinesi/frappe-rahkaran
-bench --site <stage-site> install-app frappe_rahkaran
-bench --site <stage-site> migrate
+bench get-app frappe_rahkaran <repository-url>
+bench --site <site-name> install-app frappe_rahkaran
+bench --site <site-name> migrate
 ```
 
-## تنظیم اتصال محرمانه
+4. Desk را باز کنید و `Rahkaran Settings` را با نقش System Manager تنظیم کنید.
 
-رمز در `Rahkaran Settings` یا Git ذخیره نمی‌شود. یکی از دو روش را در محیط runtime انتخاب کنید:
+## اتصال
 
-- Environment: `RAHKARAN_SQL_SERVER`, `RAHKARAN_SQL_DATABASE`, `RAHKARAN_SQL_USERNAME`, `RAHKARAN_SQL_PASSWORD`; اختیاری: `RAHKARAN_SQL_DRIVER`, `RAHKARAN_SQL_TIMEOUT`, `RAHKARAN_SQL_ENCRYPT`, `RAHKARAN_SQL_TRUST_SERVER_CERTIFICATE`.
-- `site_config.json`: کلید `rahkaran_sql` با همان نام‌های کوچک `server`, `database`, `username`, `password`, `driver`, `timeout`, `encrypt`, `trust_server_certificate`.
+- Base URL باید HTTPS باشد و نباید شامل رمز، query string یا path باشد.
+- Username و Password را فقط در فرم تنظیمات وارد کنید. Password با نوع فیلد امن Frappe ذخیره می‌شود.
+- Login Method فعلاً `SessionLogin` است.
+- Timeout و TTL نشست را براساس رفتار تأییدشدهٔ سرویس تنظیم کنید؛ پیش‌فرض TTL و آستانهٔ نوسازی از کد مرجع است و پاسخ زندهٔ سرور محسوب نمی‌شود.
+- پیش از Sync مسیر دو گزارش را با `Test Employee Report` و `Test Organization Report` بررسی کنید. مسیرهای پیش‌فرض تا زمان موفقیت آزمون برای همان سرویس `UNVERIFIED` هستند.
+- نگاشت JSON را تنها پس از مشاهده و تأیید Headers و Rows واقعی وارد کنید.
 
-برای SQL یک حساب اختصاصی با دسترسی SELECT فقط روی View تعیین‌شده بسازید. گزینهٔ ODBC با `ApplicationIntent=ReadOnly` و حالت readonly تنظیم می‌شود؛ مجوز دیتابیس همچنان کنترل اصلی است. مقدار رمز را در ترمینال مشترک یا چت وارد نکنید.
+## فعال‌سازی کاربر
 
-## تنظیم View و نگاشت
-
-در Desk، `Rahkaran Settings` را با کاربر System Manager باز کنید. schema و نام View را وارد کنید. نمونهٔ ساختاری زیر فقط قالب است؛ نام ستون‌ها را با خروجی واقعی DBA جایگزین کنید:
-
-```json
-{
-  "employee_id": "<external_employee_id_column>",
-  "employee_name": "<full_name_column>",
-  "email": "<work_email_column>",
-  "manager_id": "<manager_employee_id_column>",
-  "company": "<erpnext_company_name_column>",
-  "department": "<department_name_column>",
-  "designation": "<designation_name_column>",
-  "gender": "<gender_name_column>",
-  "date_of_birth": "<birth_date_column>",
-  "date_of_joining": "<join_date_column>"
-}
-```
-
-`employee_id` و `employee_name` لازم‌اند؛ جنسیت، تاریخ تولد و تاریخ شروع برای ساخت Employee تازه لازم هستند. ایمیل فقط به User موجود وصل می‌شود؛ کاربر خودکار ساخته نمی‌شود. `default_company` در صورت نبود مقدار Company در منبع، برای ایجاد Employee به‌کار می‌رود. ابتدا Test Connection و سپس Dry Run اجرا کنید.
-
-برای تبدیل مقادیر کدگذاری‌شدهٔ منبع به نام‌های واقعی ERPNext، از `Value Mapping (JSON)` استفاده کنید. فقط Company، Department، Designation، Gender و Status قابل نگاشت‌اند. نمونهٔ زیر صرفاً شکل تنظیم است و مقادیر باید از View واقعی استخراج شوند:
-
-```json
-{
-  "gender": {"<source_code_a>": "<ERPNext Gender name>", "<source_code_b>": "<ERPNext Gender name>"},
-  "status": {"<source_status>": "Active"}
-}
-```
+هرگز شناسهٔ ملی را به‌عنوان گذرواژه به‌کار نبرید. پیام خوش‌آمد Frappe را فقط پس از آزمون خروجی ایمیل فعال کنید. در نبود ایمیل قابل‌اعتماد، حساب‌ها را آمادهٔ ورود اعلام نکنید و گذرواژهٔ مشترک نسازید.
