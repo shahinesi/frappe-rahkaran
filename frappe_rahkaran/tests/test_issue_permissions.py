@@ -37,8 +37,11 @@ class TestIssuePermissions(FrappeTestCase):
                 "first_name": suffix.title(),
                 "enabled": 1,
                 "user_type": "System User",
+                "send_welcome_email": 0,
             }
-        ).insert(ignore_permissions=True)
+        )
+        user.flags.no_welcome_mail = True
+        user.insert(ignore_permissions=True)
         for role in roles or []:
             user.add_roles(role)
         self.users.append(email)
