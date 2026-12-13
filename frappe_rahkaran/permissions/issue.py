@@ -38,7 +38,9 @@ def get_issue_permission_query_conditions(user=None):
 	users = {user}
 	if employee_names:
 		users.update(
-			frappe.get_all("Employee", filters={"name": ["in", sorted(employee_names)]}, pluck="user_id")
+			frappe.get_all(
+				"Employee", filters={"name": ["in", sorted(employee_names)]}, pluck="user_id"
+			)
 		)
 	emails = sorted({_user_email(account) for account in users if account})
 	clauses = []
@@ -48,7 +50,8 @@ def get_issue_permission_query_conditions(user=None):
 	if emails:
 		values = ", ".join(frappe.db.escape(email) for email in emails)
 		clauses.append(
-			f"(coalesce(tabIssue.custom_rahkaran_employee, '') = '' and tabIssue.raised_by in ({values}))"
+			"(coalesce(tabIssue.custom_rahkaran_employee, '') = '' "
+			f"and tabIssue.raised_by in ({values}))"
 		)
 	if not clauses:
 		return "1=0"
@@ -63,7 +66,8 @@ def get_communication_permission_query_conditions(user=None):
 	if "Support Team" in frappe.get_roles(user):
 		return (
 			"tabCommunication.reference_doctype = 'Issue' "
-			"and exists (select 1 from tabIssue where tabIssue.name = tabCommunication.reference_name)"
+			"and exists (select 1 from tabIssue where tabIssue.name = "
+			"tabCommunication.reference_name)"
 		)
 	issue_condition = get_issue_permission_query_conditions(user)
 	if not issue_condition or issue_condition == "1=0":
@@ -96,13 +100,19 @@ def has_issue_permission(doc, ptype="read", user=None):
 		accounts = {user}
 		if employee_names:
 			accounts.update(
-				frappe.get_all("Employee", filters={"name": ["in", sorted(employee_names)]}, pluck="user_id")
+				frappe.get_all(
+					"Employee", filters={"name": ["in", sorted(employee_names)]}, pluck="user_id"
+				)
 			)
-		is_own = getattr(doc, "raised_by", None) in {_user_email(account) for account in accounts if account}
+		is_own = getattr(doc, "raised_by", None) in {
+			_user_email(account) for account in accounts if account
+		}
 	if not is_own:
 		return False
 	# Managers can inspect their reporting tree; only the ticket owner may edit it.
-	if ptype == "write" and getattr(doc, "custom_rahkaran_employee", None) not in set(_user_employees(user)):
+	if ptype == "write" and getattr(doc, "custom_rahkaran_employee", None) not in set(
+		_user_employees(user)
+	):
 		return False
 	return True
 

@@ -1,9 +1,11 @@
-# آزمون و کنترل کیفیت
+# تست
 
-آزمون‌ها با `bench --site <test-site> run-tests --app frappe_rahkaran` اجرا می‌شوند. از سایت آزمایشی قابل‌دورریختن یا restore استفاده کنید.
+اجرای تست Frappe:
 
-پوشش خودکار اپ باید ایجاد Issue، دسترسی خود کارمند، رد کارمند دیگر، دسترسی مدیر مستقیم و غیرمستقیم، رد واحد دیگر، Support Team و System Manager، query سمت سرور و API فهرستی، چرخهٔ سازمان، Dry Run، upsert تکراری، خطای SQL و log را داشته باشد.
+```bash
+bench --site <site> run-tests --app frappe_rahkaran
+```
 
-آزمون اتصال واقعی SQL Server فقط وقتی ممکن است که View نمونه و حساب Read-only Stage فراهم باشد. پاسخ موفق Test Connection به‌تنهایی اثبات Sync تکرارپذیر نیست؛ رکوردها باید پس از دور دوم و در دیتابیس Stage شمرده شوند.
+آزمون‌ها باید رمزنگاری، قرارداد دقیق Session/Login و Cookie، محدودیت‌های Reporting، احراز دوباره، API Client و Permissionهای Issue را بپوشانند. تست‌های واحد شبکه از Mock استفاده می‌کنند و Login یا گزارش زنده را ثابت نمی‌کنند.
 
-پیش از انتشار همچنین روی سایت خالی نصب، Migration مجدد، حذف/نصب مجدد کد بدون uninstall داده‌ها، ترجمه فارسی، RTL و قابلیت بازگشت image/backup را جداگانه ثبت کنید.
+تست نصب، Migration، Sync زنده، Pagination و نگاشت سازمان تا زمانی که پاسخ واقعی گزارش و سایت Frappe قابل دسترسی نباشند تأیید نشده‌اند.

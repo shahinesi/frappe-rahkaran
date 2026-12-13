@@ -1,6 +1,9 @@
 import frappe
 
-from frappe_rahkaran.organization import ensure_employee_issue_role, sync_existing_employee_issue_roles
+from frappe_rahkaran.organization import (
+	ensure_employee_issue_role,
+	sync_existing_employee_issue_roles,
+)
 
 
 def after_install():
