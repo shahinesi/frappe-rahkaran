@@ -259,9 +259,19 @@ class TestIssuePermissions(FrappeTestCase):
         self.assertTrue(frappe.has_permission("Issue", "write", doc=issue, user=admin))
         self.assertTrue(frappe.has_permission("Issue", "create", user=admin))
         manager_permissions = frappe.permissions.get_role_permissions("Issue", user=admin)
-        self.assertTrue(manager_permissions.read)
-        self.assertTrue(manager_permissions.write)
-        self.assertTrue(manager_permissions.create)
+        for permission in (
+            "read",
+            "write",
+            "create",
+            "delete",
+            "print",
+            "email",
+            "export",
+            "share",
+            "report",
+            "select",
+        ):
+            self.assertTrue(manager_permissions[permission], permission)
         self.assertFalse(frappe.db.exists("Employee", {"user_id": admin}))
         previous = frappe.session.user
         frappe.set_user(admin)

@@ -57,13 +57,11 @@ def ensure_employee_issue_role():
 
         manager_permission_name = add_permission("Issue", "System Manager", 0, "read")
     manager_permission = frappe.get_doc("Custom DocPerm", manager_permission_name)
-    for field in ("read", "create", "write"):
-        manager_permission.set(field, 1)
     for field in (
+        "read",
+        "create",
+        "write",
         "delete",
-        "submit",
-        "cancel",
-        "amend",
         "print",
         "email",
         "export",
@@ -71,6 +69,9 @@ def ensure_employee_issue_role():
         "report",
         "select",
     ):
+        if manager_permission.meta.has_field(field):
+            manager_permission.set(field, 1)
+    for field in ("submit", "cancel", "amend"):
         if manager_permission.meta.has_field(field):
             manager_permission.set(field, 0)
     manager_permission.save(ignore_permissions=True)
