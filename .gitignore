@@ -1,0 +1,11 @@
+.audit/
+__pycache__/
+*.py[cod]
+.venv/
+env/
+node_modules/
+dist/
+build/
+*.egg-info/
+.coverage
+htmlcov/

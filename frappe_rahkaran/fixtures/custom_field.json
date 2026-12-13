@@ -1,0 +1,29 @@
+[
+ {
+  "doctype": "Custom Field",
+  "name": "Employee-custom_rahkaran_employee_id",
+  "dt": "Employee",
+  "fieldname": "custom_rahkaran_employee_id",
+  "label": "Rahkaran Employee ID",
+  "fieldtype": "Data",
+  "insert_after": "employee_number",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1,
+  "search_index": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Issue-custom_rahkaran_employee",
+  "dt": "Issue",
+  "fieldname": "custom_rahkaran_employee",
+  "label": "Rahkaran Employee",
+  "fieldtype": "Link",
+  "options": "Employee",
+  "insert_after": "raised_by",
+  "read_only": 1,
+  "no_copy": 1,
+  "in_list_view": 0,
+  "search_index": 1
+ }
+]

@@ -1,0 +1,37 @@
+{
+ "doctype": "DocType",
+ "name": "Rahkaran Settings",
+ "module": "Rahkaran",
+ "document_type": "Setup",
+ "issingle": 1,
+ "custom": 0,
+ "field_order": ["integration_section", "enabled", "sync_interval_minutes", "create_missing_employees", "default_company", "source_section", "source_schema", "source_view", "max_rows", "field_mapping", "value_mapping", "credentials_help", "last_sync_section", "last_sync_status", "last_sync_at", "last_sync_message", "last_sync_error"],
+ "fields": [
+  {"fieldname": "integration_section", "fieldtype": "Section Break", "label": "Integration"},
+  {"default": "0", "fieldname": "enabled", "fieldtype": "Check", "label": "Enable Scheduled Synchronization"},
+  {"default": "60", "fieldname": "sync_interval_minutes", "fieldtype": "Int", "label": "Synchronization Interval (Minutes)"},
+  {"default": "1", "fieldname": "create_missing_employees", "fieldtype": "Check", "label": "Create Missing Employees"},
+  {"fieldname": "default_company", "fieldtype": "Link", "label": "Default Company", "options": "Company"},
+  {"fieldname": "source_section", "fieldtype": "Section Break", "label": "SQL Server Source"},
+  {"default": "dbo", "fieldname": "source_schema", "fieldtype": "Data", "label": "View Schema", "reqd": 1},
+  {"fieldname": "source_view", "fieldtype": "Data", "label": "Read-only View Name"},
+  {"default": "5000", "fieldname": "max_rows", "fieldtype": "Int", "label": "Maximum Rows per Run"},
+  {"fieldname": "field_mapping", "fieldtype": "Code", "label": "Field Mapping (JSON)", "options": "JSON"},
+  {"fieldname": "value_mapping", "fieldtype": "Code", "label": "Value Mapping (JSON)", "options": "JSON"},
+  {"fieldname": "credentials_help", "fieldtype": "HTML", "label": "Connection Configuration", "options": "<p>SQL credentials are loaded from environment variables or the site configuration. They are never stored in this document.</p>"},
+  {"fieldname": "last_sync_section", "fieldtype": "Section Break", "label": "Last Synchronization", "read_only": 1},
+  {"default": "Never", "fieldname": "last_sync_status", "fieldtype": "Select", "label": "Status", "options": "Never\nSuccess\nDry Run\nFailed", "read_only": 1},
+  {"fieldname": "last_sync_at", "fieldtype": "Datetime", "label": "Last Synchronization", "read_only": 1},
+  {"fieldname": "last_sync_message", "fieldtype": "Small Text", "label": "Summary", "read_only": 1},
+  {"fieldname": "last_sync_error", "fieldtype": "Small Text", "label": "Last Error", "read_only": 1}
+ ],
+ "permissions": [
+  {"role": "System Manager", "read": 1, "write": 1}
+ ],
+ "actions": [],
+ "allow_rename": 0,
+ "engine": "InnoDB",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "track_changes": 1
+}
