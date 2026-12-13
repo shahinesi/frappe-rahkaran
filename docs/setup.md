@@ -9,7 +9,7 @@
 5. Backup و image قبلی را نگه دارید تا بازگشت از طریق image قبلی یا restore ممکن باشد.
 
 ```bash
-bench get-app https://github.com/shahinesi/frappe-rahkaran --branch main
+bench get-app --branch main frappe_rahkaran https://github.com/shahinesi/frappe-rahkaran
 bench --site <stage-site> install-app frappe_rahkaran
 bench --site <stage-site> migrate
 ```

@@ -22,7 +22,7 @@
 ## نصب با Bench
 
 ```bash
-bench get-app https://github.com/shahinesi/frappe-rahkaran --branch main
+bench get-app --branch main frappe_rahkaran https://github.com/shahinesi/frappe-rahkaran
 bench --site <stage-site> install-app frappe_rahkaran
 bench --site <stage-site> migrate
 ```
