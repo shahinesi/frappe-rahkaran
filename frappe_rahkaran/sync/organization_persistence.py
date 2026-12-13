@@ -61,7 +61,7 @@ def persist_organization_graph(graph, dry_run=False, *, complete_snapshot=False)
                 "employee_code": _optional_text(node.get("EmployeeCode")),
                 "is_group": int(
                     bool(graph["children"].get(key))
-                    or frappe.db.exists(DOCTYPE, {"parent_node": key})
+                    or bool(frappe.db.exists(DOCTYPE, {"parent_node": key}))
                 ),
                 "source_data": payload,
             }

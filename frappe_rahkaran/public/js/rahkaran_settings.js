@@ -177,14 +177,28 @@ function run_sync(frm, dry_run) {
 		callback(response) {
 			const result = response.message;
 			if (!result) return;
+			const status = result.status || (result.ok ? "Success" : "Failed");
+			const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+			const summary = __("Read {0}; Employees created {1}, updated {2}; Users created {3}, updated {4}.", [
+				result.records_read || 0,
+				result.employees_created || 0,
+				result.employees_updated || 0,
+				result.users_created || 0,
+				result.users_updated || 0,
+			]);
+			const warning_list = warnings.length
+				? `<p>${escape_text(__("Warnings"))}</p><ul>${warnings.map((warning) => `<li>${escape_text(warning)}</li>`).join("")}</ul>`
+				: "";
 			frappe.msgprint({
-				title: result.ok
-					? (dry_run ? __("Dry Run Complete") : __("Synchronization Complete"))
-					: __("Synchronization Failed"),
-				indicator: result.ok ? "green" : "red",
-				message: result.ok
-					? __("Read {0}; Employees created {1}, updated {2}; Users created {3}, updated {4}.", [result.records_read, result.employees_created, result.employees_updated, result.users_created, result.users_updated])
-					: safe_message(result.error),
+				title: dry_run ? __("Dry Run Result") : __("Synchronization Result"),
+				indicator: ["Success", "No Changes", "Dry Run"].includes(status)
+					? "green"
+					: status === "Partial Success" ? "orange" : "red",
+				message: `<p>${escape_text(__("Status: {0}", [__(status)]))}</p><p>${escape_text(summary)}</p><p>${escape_text(__("Users with duplicate source mobile: {0}", [result.users_mobile_conflicts || 0]))}</p>${warning_list}${result.error ? `<p>${safe_message(result.error)}</p>` : ""}`,
+				primary_action: result.log ? {
+					label: __("View Sync Log"),
+					action: () => frappe.set_route("Form", "Rahkaran Sync Log", result.log),
+				} : undefined,
 			});
 			frm.reload_doc();
 		},

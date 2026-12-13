@@ -220,6 +220,12 @@ def _record_user_issue(details, values, user_result):
             "Warning",
             "Resolve the Employee data issue, then rerun synchronization.",
         ),
+        "mobile_conflict": (
+            "mobile_no",
+            "The source mobile number belongs to another User; this User was kept without it.",
+            "Warning",
+            "Review the duplicate mobile number before enabling OTP Login for this User.",
+        ),
     }
     issue = issues.get(user_result)
     if not issue:
@@ -234,7 +240,9 @@ def _record_user_issue(details, values, user_result):
         severity=severity,
         result="Partial",
         action=action,
-        source_value=values.get("national_id"),
+        source_value=(
+            values.get("mobile_no") if field == "mobile_no" else values.get("national_id")
+        ),
     )
     return _(reason)
 
@@ -279,6 +287,8 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts):
             counts["warnings"].add(safe_warning)
 
     if user_name:
+        if user_result != "linked_existing":
+            _record_mobile_conflict(values, user_name, values.get("mobile_no"), counts)
         if user_result != "linked_existing" and "Rahkaran Employee" in set(
             frappe.get_roles(user_name)
         ):
@@ -679,6 +689,30 @@ def _apply_source_mobile(doc, fieldname, marker_field, source_value):
     return changed
 
 
+def _user_mobile_conflict(mobile, user_name=None):
+    """User.mobile_no is unique in Frappe; never let a duplicate phone reject the User."""
+    if not isinstance(mobile, str) or not mobile.strip():
+        return False
+    filters = {"mobile_no": mobile.strip()}
+    if user_name:
+        filters["name"] = ["!=", user_name]
+    return bool(frappe.db.exists("User", filters))
+
+
+def _record_mobile_conflict(values, user_name, mobile, counts):
+    if not mobile or not _user_mobile_conflict(mobile, user_name):
+        return False
+    if user_name and frappe.db.exists("User", user_name):
+        user = frappe.get_doc("User", user_name)
+        # A manually maintained phone remains authoritative; this source value
+        # was not applied and does not affect that user's OTP readiness.
+        if user.mobile_no and not user.get(USER_MOBILE_MANAGED_FIELD):
+            return False
+    counts["users_mobile_conflicts"] = counts.get("users_mobile_conflicts", 0) + 1
+    _record_user_issue(counts["item_errors"], values, "mobile_conflict")
+    return True
+
+
 def clear_manual_user_managed_markers(doc, method=None):
     """Clear integration ownership when an administrator edits status or phone."""
     if (
@@ -730,10 +764,11 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
                     else (user_name, "pending_activation")
                 )
             changed = bool(full_name and doc.first_name != full_name)
-            changed = (
-                _apply_source_mobile(doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile)
-                or changed
-            )
+            if not _user_mobile_conflict(mobile, user_name):
+                changed = (
+                    _apply_source_mobile(doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile)
+                    or changed
+                )
             if status != "Active" and doc.enabled:
                 changed = True
             return user_name, "updated" if changed else "unchanged"
@@ -757,7 +792,9 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
         if doc.username != username:
             doc.username = username
             changed = True
-        if _apply_source_mobile(doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile):
+        if not _user_mobile_conflict(mobile, user_name) and _apply_source_mobile(
+            doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile
+        ):
             changed = True
         if not active:
             if doc.enabled:
@@ -800,7 +837,8 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
             "send_welcome_email": int(can_send_welcome),
         }
     )
-    _apply_source_mobile(doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile)
+    if not _user_mobile_conflict(mobile):
+        _apply_source_mobile(doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile)
     doc.insert(ignore_permissions=True, ignore_mandatory=True)
     if not active:
         return doc.name, "created_inactive"
@@ -915,6 +953,7 @@ def _sync_employees(settings, section, organization, dry_run):
         "users_linked_existing": 0,
         "users_pending_activation": 0,
         "users_pending_employee": 0,
+        "users_mobile_conflicts": 0,
         "users_inactive": 0,
         "employees_missing_mobile": employees_missing_mobile,
         "employees_missing_national_id": employees_missing_national_id,
@@ -994,9 +1033,9 @@ def _sync_employees(settings, section, organization, dry_run):
             else:
                 employee_changed = False
             if national_id not in (None, ""):
-                user_result = _upsert_user(
+                user_name, user_result = _upsert_user(
                     national_id, str(full_name), mobile, values["status"], settings, True
-                )[1]
+                )
                 if user_result in ("created", "created_inactive"):
                     counts["users_created"] += 1
                 elif user_result == "updated":
@@ -1011,6 +1050,8 @@ def _sync_employees(settings, section, organization, dry_run):
                     safe_warning = _record_user_issue(item_errors, values, user_result)
                     if safe_warning:
                         counts["warnings"].add(safe_warning)
+                if user_result != "linked_existing":
+                    _record_mobile_conflict(values, user_name, mobile, counts)
             else:
                 counts["warnings"].add(_record_user_issue(item_errors, values, "no_national_id"))
             if not existing_name:
@@ -1139,6 +1180,9 @@ def _sync_employees(settings, section, organization, dry_run):
             safe_warning = _record_user_issue(item_errors, values, user_result)
             if safe_warning:
                 counts["warnings"].add(safe_warning)
+
+        if user_name and user_result != "linked_existing":
+            _record_mobile_conflict(values, user_name, mobile, counts)
 
         if user_name and not doc.user_id:
             doc.user_id = user_name
@@ -1632,6 +1676,7 @@ def run_sync(dry_run=False, retry_of=None):
             users_pending_activation=employee_counts.get("users_pending_activation", 0),
             users_inactive=employee_counts.get("users_inactive", 0),
             users_pending_employee=employee_counts.get("users_pending_employee", 0),
+            users_mobile_conflicts=employee_counts.get("users_mobile_conflicts", 0),
             employees_deactivated=employee_counts["employees_deactivated"],
             employees_missing_mobile=employee_counts.get("employees_missing_mobile", 0),
             employees_missing_national_id=employee_counts.get("employees_missing_national_id", 0),

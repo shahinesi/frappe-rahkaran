@@ -46,6 +46,9 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         )
         self.external_id = f"RAH-{uuid4().hex}"
         self.national_id = f"{uuid4().int % 10**10:010d}"
+        self.mobile = f"09{uuid4().int % 10**9:09d}"
+        self.mobile_next = f"09{uuid4().int % 10**9:09d}"
+        self.mobile_third = f"09{uuid4().int % 10**9:09d}"
         self.section = {
             "title": "Verified test section",
             "columns": [
@@ -67,7 +70,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                     "id": self.external_id,
                     "employeeCode": f"E-{uuid4().hex[:8]}",
                     "nationalId": self.national_id,
-                    "mobile": "09120000000",
+                    "mobile": self.mobile,
                     "fullName": "کارمند آزمایشی چندبخشی",
                     "statusTitle": "فعال",
                     "hireDate": "2020-03-15",
@@ -95,6 +98,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
     ):
         lock = Mock()
         lock.acquire.return_value = True
+        cache = frappe.cache()
         organization = {
             "departments_created": 0,
             "departments_updated": 0,
@@ -121,7 +125,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             "snapshot_safe": True,
         }
         with (
-            patch("frappe_rahkaran.sync.service.frappe.cache") as cache,
+            patch.object(cache, "lock", return_value=lock),
             patch("frappe_rahkaran.sync.service.frappe.get_single", return_value=self.settings),
             patch("frappe_rahkaran.sync.service._sync_organization", return_value=organization),
             patch("frappe_rahkaran.sync.service._read_section", return_value=self.section),
@@ -132,7 +136,6 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             ),
             patch("frappe_rahkaran.sync.service._deactivate_missing", return_value=0),
         ):
-            cache.return_value.lock.return_value = lock
             return run_sync(dry_run=dry_run)
 
     def test_run_sync_logs_dry_run_and_separate_employee_user_counts(self):
@@ -361,6 +364,38 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertEqual(second["users_pending_activation"], 0)
         self.assertEqual(second["users_updated"], 0)
 
+    def test_duplicate_source_mobile_does_not_block_user_creation(self):
+        shared_mobile = f"09{uuid4().int % 10**9:09d}"
+        owner_token = uuid4().hex
+        frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": f"mobile-owner-{owner_token}@example.test",
+                "username": f"mobile-owner-{owner_token}",
+                "first_name": "Mobile Owner",
+                "user_type": "System User",
+                "mobile_no": shared_mobile,
+            }
+        ).insert(ignore_permissions=True)
+        self.section["rows"][0]["mobile"] = shared_mobile
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+
+        result, _, _ = _sync_employees(self.settings, self.section, organization, False)
+
+        user_name = frappe.db.get_value("User", {"username": self.national_id}, "name")
+        self.assertTrue(user_name)
+        self.assertFalse(frappe.db.get_value("User", user_name, "mobile_no"))
+        self.assertEqual(result["users_created"], 1)
+        self.assertEqual(result["users_mobile_conflicts"], 1)
+        conflict = next(item for item in result["item_errors"] if item["field"] == "mobile_no")
+        self.assertEqual(conflict["severity"], "Warning")
+        self.assertNotIn(shared_mobile, json.dumps(result["item_errors"]))
+
     def test_integration_disabled_user_can_be_reactivated_but_manual_disable_is_preserved(self):
         user = frappe.get_doc(
             {
@@ -425,7 +460,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                 "first_name": "Test Employee",
                 "user_type": "System User",
                 "enabled": 1,
-                "mobile_no": "09120000000",
+                "mobile_no": self.mobile,
                 "custom_rahkaran_managed": 1,
                 USER_DISABLED_BY_SYNC_FIELD: 0,
             }
@@ -434,7 +469,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             self.national_id, "Test Employee", None, "Active", self.settings, False
         )[1]
         self.assertEqual(result, "unchanged")
-        self.assertEqual(frappe.db.get_value("User", user.name, "mobile_no"), "09120000000")
+        self.assertEqual(frappe.db.get_value("User", user.name, "mobile_no"), self.mobile)
 
     def test_source_mobile_updates_owned_values_and_preserves_manual_overrides(self):
         organization = {
@@ -456,9 +491,9 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertTrue(employee_name)
         self.assertTrue(user_name)
         self.assertEqual(
-            frappe.db.get_value("Employee", employee_name, "cell_number"), "09120000000"
+            frappe.db.get_value("Employee", employee_name, "cell_number"), self.mobile
         )
-        self.assertEqual(frappe.db.get_value("User", user_name, "mobile_no"), "09120000000")
+        self.assertEqual(frappe.db.get_value("User", user_name, "mobile_no"), self.mobile)
         self.assertEqual(
             frappe.db.get_value("Employee", employee_name, "custom_rahkaran_mobile_managed"), 1
         )
@@ -466,12 +501,12 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             frappe.db.get_value("User", user_name, "custom_rahkaran_mobile_managed"), 1
         )
 
-        self.section["rows"][0]["mobile"] = "09121111111"
+        self.section["rows"][0]["mobile"] = self.mobile_next
         sync_once()
         self.assertEqual(
-            frappe.db.get_value("Employee", employee_name, "cell_number"), "09121111111"
+            frappe.db.get_value("Employee", employee_name, "cell_number"), self.mobile_next
         )
-        self.assertEqual(frappe.db.get_value("User", user_name, "mobile_no"), "09121111111")
+        self.assertEqual(frappe.db.get_value("User", user_name, "mobile_no"), self.mobile_next)
 
         employee = frappe.get_doc("Employee", employee_name)
         employee.cell_number = "09350000000"
@@ -482,7 +517,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertEqual(employee.get("custom_rahkaran_mobile_managed"), 0)
         self.assertEqual(user.get("custom_rahkaran_mobile_managed"), 0)
 
-        self.section["rows"][0]["mobile"] = "09122222222"
+        self.section["rows"][0]["mobile"] = self.mobile_third
         sync_once()
         self.assertEqual(
             frappe.db.get_value("Employee", employee_name, "cell_number"), "09350000000"
