@@ -4,7 +4,9 @@ from frappe.utils import cint
 
 from frappe_rahkaran.auth.session_manager import get_session, invalidate
 from frappe_rahkaran.client.exceptions import AuthenticationError, ConnectionError, RahkaranError
-from frappe_rahkaran.doctype.rahkaran_settings.rahkaran_settings import reconcile_schedule
+from frappe_rahkaran.rahkaran.doctype.rahkaran_settings.rahkaran_settings import (
+	reconcile_schedule,
+)
 from frappe_rahkaran.reporting.report_client import inspect_report
 from frappe_rahkaran.sync.service import run_sync
 

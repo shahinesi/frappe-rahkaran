@@ -8,7 +8,9 @@ from frappe import _
 from frappe.utils import now_datetime
 
 from frappe_rahkaran.client.exceptions import AuthenticationError, ConnectionError, ResponseError
-from frappe_rahkaran.doctype.rahkaran_settings.rahkaran_settings import validate_base_url
+from frappe_rahkaran.rahkaran.doctype.rahkaran_settings.rahkaran_settings import (
+	validate_base_url,
+)
 
 REPORTING_PATH = "/System/ReportingServices/Services/ReportExecutionService.svc/ExportReportToJson"
 MAX_REPORT_BYTES = 8 * 1024 * 1024

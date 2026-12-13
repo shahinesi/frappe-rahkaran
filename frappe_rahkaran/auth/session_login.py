@@ -7,7 +7,9 @@ from frappe import _
 from frappe_rahkaran.auth.crypto import encrypt_password
 from frappe_rahkaran.client.exceptions import AuthenticationError, ConnectionError
 from frappe_rahkaran.client.http_client import response_cookies
-from frappe_rahkaran.doctype.rahkaran_settings.rahkaran_settings import validate_base_url
+from frappe_rahkaran.rahkaran.doctype.rahkaran_settings.rahkaran_settings import (
+	validate_base_url,
+)
 
 AUTH_PATH = "/Framework/Services/AuthenticationService.svc"
 INVALID_CREDENTIAL_HINT = re.compile(

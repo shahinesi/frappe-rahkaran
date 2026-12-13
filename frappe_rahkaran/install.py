@@ -15,7 +15,11 @@ def after_install():
 
 
 def after_migrate():
-	"""Keep the narrowly scoped Issue role permission present after migrations."""
+	"""Keep app metadata and singleton settings initialized after migrations."""
 	if frappe.db.exists("DocType", "Issue"):
 		ensure_employee_issue_role()
 		sync_existing_employee_issue_roles()
+	if frappe.db.exists("DocType", "Rahkaran Settings") and not frappe.db.exists(
+		"Rahkaran Settings", "Rahkaran Settings"
+	):
+		frappe.get_doc({"doctype": "Rahkaran Settings"}).insert(ignore_permissions=True)

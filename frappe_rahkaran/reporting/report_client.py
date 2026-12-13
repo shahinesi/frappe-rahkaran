@@ -5,7 +5,9 @@ from frappe import _
 
 from frappe_rahkaran.client.exceptions import ResponseError
 from frappe_rahkaran.client.http_client import REPORTING_PATH, request_json
-from frappe_rahkaran.doctype.rahkaran_settings.rahkaran_settings import validate_report_path
+from frappe_rahkaran.rahkaran.doctype.rahkaran_settings.rahkaran_settings import (
+	validate_report_path,
+)
 
 MAX_SECTIONS = 50
 MAX_COLUMNS = 100
