@@ -62,6 +62,9 @@ EMPLOYEE_EXTERNAL_ID = "custom_rahkaran_employee_id"
 DEPARTMENT_EXTERNAL_ID = "custom_rahkaran_department_id"
 DESIGNATION_EXTERNAL_ID = "custom_rahkaran_designation_id"
 USER_MANAGED_FIELD = "custom_rahkaran_managed"
+USER_DISABLED_BY_SYNC_FIELD = "custom_rahkaran_disabled_by_sync"
+USER_MOBILE_MANAGED_FIELD = "custom_rahkaran_mobile_managed"
+EMPLOYEE_MOBILE_MANAGED_FIELD = "custom_rahkaran_mobile_managed"
 
 
 def _setting(settings, fieldname, default=None):
@@ -565,8 +568,6 @@ def _employee_values(values, settings, status, dry_run=False, organization=None)
     data = {"first_name": str(first_name).strip(), "company": company, "status": status}
     if values.get("last_name"):
         data["last_name"] = str(values["last_name"]).strip()
-    if values.get("mobile_no"):
-        data["cell_number"] = str(values["mobile_no"]).strip()
 
     for fieldname in (
         "employee_number",
@@ -636,6 +637,67 @@ def _managed_user(user_name):
     return bool(frappe.db.get_value("User", user_name, USER_MANAGED_FIELD))
 
 
+def _save_user_from_sync(doc):
+    """Save a User while marking enabled-state changes as integration-owned."""
+    previous = getattr(frappe.flags, "rahkaran_user_sync", False)
+    previous_mobile = getattr(frappe.flags, "rahkaran_mobile_sync", False)
+    frappe.flags.rahkaran_user_sync = True
+    frappe.flags.rahkaran_mobile_sync = True
+    try:
+        doc.save(ignore_permissions=True)
+    finally:
+        frappe.flags.rahkaran_user_sync = previous
+        frappe.flags.rahkaran_mobile_sync = previous_mobile
+
+
+def _save_employee_from_sync(doc):
+    previous = getattr(frappe.flags, "rahkaran_mobile_sync", False)
+    frappe.flags.rahkaran_mobile_sync = True
+    try:
+        doc.save(ignore_permissions=True)
+    finally:
+        frappe.flags.rahkaran_mobile_sync = previous
+
+
+def _apply_source_mobile(doc, fieldname, marker_field, source_value):
+    """Update an empty or integration-owned phone, preserving manual values."""
+    if not isinstance(source_value, str) or not source_value.strip():
+        return False
+    source_value = source_value.strip()
+    current = doc.get(fieldname)
+    managed = bool(doc.get(marker_field))
+    is_new = doc.is_new()
+    if current and not managed and current != source_value:
+        return False
+    changed = current != source_value
+    if changed:
+        doc.set(fieldname, source_value)
+    if is_new or not current or current == source_value:
+        if not managed:
+            doc.set(marker_field, 1)
+            changed = True
+    return changed
+
+
+def clear_manual_user_managed_markers(doc, method=None):
+    """Clear integration ownership when an administrator edits status or phone."""
+    if (
+        getattr(frappe.flags, "rahkaran_user_sync", False)
+        or getattr(frappe.flags, "rahkaran_mobile_sync", False)
+        or not doc.name
+    ):
+        return
+    old = frappe.db.get_value(
+        "User", doc.name, ["enabled", "mobile_no"], as_dict=True
+    )
+    if not old:
+        return
+    if bool(old.enabled) != bool(doc.enabled) and doc.get(USER_DISABLED_BY_SYNC_FIELD):
+        doc.set(USER_DISABLED_BY_SYNC_FIELD, 0)
+    if (old.mobile_no or "") != (doc.mobile_no or "") and doc.get(USER_MOBILE_MANAGED_FIELD):
+        doc.set(USER_MOBILE_MANAGED_FIELD, 0)
+
+
 def _privileged_user(user_name):
     return user_name == "Administrator" or bool(
         {"System Manager", "Support Team"} & set(frappe.get_roles(user_name))
@@ -662,9 +724,15 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
                 return user_name, "linked_existing"
             doc = frappe.get_doc("User", user_name)
             if status == "Active" and not doc.enabled:
-                return user_name, "pending_activation"
-            changed = bool(full_name and doc.first_name != full_name) or bool(
-                mobile and doc.mobile_no != mobile
+                return (
+                    (user_name, "updated")
+                    if doc.get(USER_DISABLED_BY_SYNC_FIELD)
+                    else (user_name, "pending_activation")
+                )
+            changed = bool(full_name and doc.first_name != full_name)
+            changed = (
+                _apply_source_mobile(doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile)
+                or changed
             )
             if status != "Active" and doc.enabled:
                 changed = True
@@ -689,22 +757,29 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
         if doc.username != username:
             doc.username = username
             changed = True
-        if mobile and doc.mobile_no != mobile:
-            doc.mobile_no = mobile
+        if _apply_source_mobile(doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile):
             changed = True
         if not active:
             if doc.enabled:
                 doc.enabled = 0
+                doc.set(USER_DISABLED_BY_SYNC_FIELD, 1)
                 changed = True
             if changed:
-                doc.save(ignore_permissions=True)
+                _save_user_from_sync(doc)
                 return doc.name, "updated_inactive"
             return doc.name, "unchanged"
-        # Do not silently reactivate a previously disabled account.
+        # Re-enable only an account whose disabled state this integration owns.
         if not doc.enabled:
-            return doc.name, "pending_activation"
+            if not doc.get(USER_DISABLED_BY_SYNC_FIELD):
+                return doc.name, "pending_activation"
+            doc.enabled = 1
+            doc.set(USER_DISABLED_BY_SYNC_FIELD, 0)
+            changed = True
+        elif doc.get(USER_DISABLED_BY_SYNC_FIELD):
+            doc.set(USER_DISABLED_BY_SYNC_FIELD, 0)
+            changed = True
         if changed:
-            doc.save(ignore_permissions=True)
+            _save_user_from_sync(doc)
             return doc.name, "updated"
         return doc.name, "unchanged"
 
@@ -716,22 +791,21 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
             "email": email,
             "username": username,
             "first_name": full_name,
-            "mobile_no": mobile or None,
             "user_type": "System User",
-            "enabled": int(can_send_welcome),
+            # OTP Login authenticates enabled System Users and does not require
+            # a local password. Never send email unless explicitly configured.
+            "enabled": int(active),
             USER_MANAGED_FIELD: 1,
+            USER_DISABLED_BY_SYNC_FIELD: int(not active),
             "send_welcome_email": int(can_send_welcome),
         }
     )
+    _apply_source_mobile(doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile)
     doc.insert(ignore_permissions=True, ignore_mandatory=True)
     if not active:
         return doc.name, "created_inactive"
     if not can_send_welcome:
-        # Frappe's User defaults can re-enable a newly inserted record; keep
-        # accounts pending password setup explicitly disabled.
-        doc.enabled = 0
-        doc.save(ignore_permissions=True)
-        return doc.name, "pending_activation"
+        return doc.name, "created"
     return doc.name, "created_pending_password_setup"
 
 
@@ -911,6 +985,12 @@ def _sync_employees(settings, section, organization, dry_run):
                 employee_changed = employee_changed or (
                     current_employee.get(EMPLOYEE_EXTERNAL_ID) != employee_id
                 )
+                employee_changed = _apply_source_mobile(
+                    current_employee,
+                    "cell_number",
+                    EMPLOYEE_MOBILE_MANAGED_FIELD,
+                    values.get("mobile_no"),
+                ) or employee_changed
             else:
                 employee_changed = False
             if national_id not in (None, ""):
@@ -966,6 +1046,12 @@ def _sync_employees(settings, section, organization, dry_run):
                 if doc.get(fieldname) != value:
                     employee_changed = True
                 setattr(doc, fieldname, value)
+        employee_changed = _apply_source_mobile(
+            doc,
+            "cell_number",
+            EMPLOYEE_MOBILE_MANAGED_FIELD,
+            values.get("mobile_no"),
+        ) or employee_changed
         if doc.get(EMPLOYEE_EXTERNAL_ID) != employee_id:
             employee_changed = True
         setattr(doc, EMPLOYEE_EXTERNAL_ID, employee_id)
@@ -975,7 +1061,7 @@ def _sync_employees(settings, section, organization, dry_run):
             frappe.db.savepoint("rahkaran_employee_row")
             try:
                 if existing_name:
-                    doc.save(ignore_permissions=True)
+                    _save_employee_from_sync(doc)
                     employee_action = "updated"
                     counts["employees_updated"] += 1
                 else:
@@ -1015,9 +1101,11 @@ def _sync_employees(settings, section, organization, dry_run):
         else:
             counts["warnings"].add(_record_user_issue(item_errors, values, "no_national_id"))
 
-        if user_result in ("created_pending_password_setup", "created"):
+        if user_result == "created_pending_password_setup":
             counts["users_created"] += 1
             counts["users_pending_activation"] += 1
+        elif user_result == "created":
+            counts["users_created"] += 1
         elif user_result == "created_inactive":
             counts["users_created"] += 1
             counts["users_inactive"] += 1
@@ -1079,7 +1167,8 @@ def _sync_employees(settings, section, organization, dry_run):
             user_doc = frappe.get_doc("User", user_name)
             if user_doc.enabled:
                 user_doc.enabled = 0
-                user_doc.save(ignore_permissions=True)
+                user_doc.set(USER_DISABLED_BY_SYNC_FIELD, 1)
+                _save_user_from_sync(user_doc)
 
     if not dry_run:
         for employee_id, manager_id in manager_graph.items():
@@ -1176,7 +1265,11 @@ def _deactivate_missing(settings, records_read, snapshot_ids, counts, dry_run):
         employee.status = "Inactive"
         employee.save(ignore_permissions=True)
         if record.user_id and _managed_user(record.user_id):
-            frappe.db.set_value("User", record.user_id, "enabled", 0, update_modified=True)
+            user = frappe.get_doc("User", record.user_id)
+            if user.enabled:
+                user.enabled = 0
+                user.set(USER_DISABLED_BY_SYNC_FIELD, 1)
+                _save_user_from_sync(user)
         deactivated += 1
     return deactivated
 

@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from frappe.tests.utils import FrappeTestCase
 
+from frappe_rahkaran.api import _plain_error_text
 from frappe_rahkaran.auth.crypto import encrypt_password
 from frappe_rahkaran.auth.session_login import login
 from frappe_rahkaran.client import http_client
@@ -181,7 +182,7 @@ class TestRahkaranAPI(FrappeTestCase):
 			http_client._read_bounded(streamed, 5)
 
 	@patch("frappe_rahkaran.reporting.report_client.read_report")
-	def test_inspection_returns_only_aggregated_node_types(self, read_report):
+	def test_inspection_returns_only_node_type_distinct_count(self, read_report):
 		read_report.return_value = [
 			{
 				"title": "Organization",
@@ -200,14 +201,49 @@ class TestRahkaranAPI(FrappeTestCase):
 
 		result = report_client.inspect_report("/DataSources/organization")
 
-		self.assertEqual(
-			result[0]["node_type_counts"],
-			[
-				{"value": None, "count": 1},
-				{"value": "POST", "count": 1},
-				{"value": "UNIT", "count": 2},
-			],
-		)
+		self.assertEqual(result[0]["node_type_distinct_count"], 2)
 		self.assertNotIn("rows", result[0])
 		self.assertNotIn("Private Person", repr(result))
+		self.assertNotIn("UNIT", repr(result))
+
+	@patch("frappe_rahkaran.reporting.report_client.read_report")
+	def test_inspection_bounds_unknown_node_types_without_exposing_values(self, read_report):
+		read_report.return_value = [
+			{
+				"title": "Organization",
+				"columns": [{"name": "NodeType", "label": "Node Type"}],
+				"rows": [
+					{"NodeType": "UNIT"},
+					{"NodeType": "POST"},
+					{"NodeType": "OCCUPANT"},
+					{"NodeType": "EXTRA"},
+				],
+			}
+		]
+
+		result = report_client.inspect_report("/DataSources/organization")
+
+		self.assertEqual(result[0]["node_type_distinct_count"], 4)
+		self.assertNotIn("UNIT", repr(result))
+		self.assertNotIn("EXTRA", repr(result))
+
+	@patch("frappe_rahkaran.reporting.report_client.read_report")
+	def test_inspection_redacts_contact_like_node_types(self, read_report):
+		read_report.return_value = [
+			{
+				"title": "Organization",
+				"columns": [{"name": "NodeType", "label": "Node Type"}],
+				"rows": [{"NodeType": "secret@example.test"}],
+			}
+		]
+
+		result = report_client.inspect_report("/DataSources/organization")
+
+		self.assertEqual(result[0]["node_type_distinct_count"], 1)
+		self.assertNotIn("secret@example.test", repr(result))
+
+	def test_error_html_is_converted_to_safe_plain_text(self):
+		self.assertEqual(
+			_plain_error_text("<p><strong>خطا</strong></p><script>leak()</script>"), "خطا"
+		)
 

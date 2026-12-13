@@ -2,6 +2,18 @@ import frappe
 from frappe import _
 
 EMPLOYEE_ISSUE_ROLE = "Rahkaran Employee"
+EMPLOYEE_MOBILE_MANAGED_FIELD = "custom_rahkaran_mobile_managed"
+
+
+def clear_manual_employee_mobile_marker(doc, method=None):
+    """Stop importing source phones after a user manually edits Employee.cell_number."""
+    if getattr(frappe.flags, "rahkaran_mobile_sync", False) or not doc.name:
+        return
+    old_mobile = frappe.db.get_value("Employee", doc.name, "cell_number")
+    if (old_mobile or "") != (doc.cell_number or "") and doc.get(
+        EMPLOYEE_MOBILE_MANAGED_FIELD
+    ):
+        doc.set(EMPLOYEE_MOBILE_MANAGED_FIELD, 0)
 
 
 def ensure_employee_issue_role():

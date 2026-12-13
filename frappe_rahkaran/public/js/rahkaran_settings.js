@@ -100,15 +100,8 @@ function show_report_result(frm, report_type, ok, error, sections = [], missing_
 	const details = sections.map((section) => {
 		const columns = (section.columns || []).map((column) => column.name).join(", ");
 		const compatibility = is_schema_compatible(report_type, section) ? __("Schema Compatible") : __("Schema Mismatch");
-		const node_types = report_type === "organization" && Array.isArray(section.node_type_counts)
-			? `<br>${escape_text(__("Node types"))}: <ul>${section.node_type_counts.map((item) => {
-				const label = item.value === null
-					? __("Empty")
-					: item.value === "__redacted__" || item.value === "__invalid__"
-						? __("Sensitive or invalid value")
-						: item.value;
-				return `<li>${escape_text(label)}: ${escape_text(__("{0} rows", [item.count]))}</li>`;
-			}).join("")}</ul>`
+		const node_types = report_type === "organization" && Number.isInteger(section.node_type_distinct_count)
+			? `<br>${escape_text(__("Node types"))}: ${escape_text(__("{0} distinct values; exact values are hidden until verified.", [section.node_type_distinct_count]))}`
 			: "";
 		return `<li><strong>${escape_text(section.title)}</strong> — ${escape_text(__("{0} rows", [section.total_rows]))}<br>${escape_text(columns)}<br>${escape_text(compatibility)}${node_types}</li>`;
 	}).join("");
@@ -129,9 +122,7 @@ function escape_text(value) {
 }
 
 function safe_message(value) {
-	const source = value == null ? "" : String(value);
-	const plain = new DOMParser().parseFromString(source, "text/html").body.textContent || "";
-	return escape_text(plain);
+	return escape_text(value == null ? "" : String(value));
 }
 
 function choose_report_section(frm, report_type, sections) {

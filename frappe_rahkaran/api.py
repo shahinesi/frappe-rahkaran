@@ -1,4 +1,5 @@
 import json
+from html.parser import HTMLParser
 
 import frappe
 from frappe import _
@@ -11,6 +12,39 @@ from frappe_rahkaran.rahkaran.doctype.rahkaran_settings.rahkaran_settings import
 )
 from frappe_rahkaran.reporting.report_client import inspect_report
 from frappe_rahkaran.sync.service import run_sync
+
+
+class _PlainTextErrorParser(HTMLParser):
+	"""Drop markup from server error messages without rendering or fetching it."""
+
+	_BLOCK_TAGS = {"br", "div", "li", "p"}
+
+	def __init__(self):
+		super().__init__(convert_charrefs=True)
+		self.parts = []
+		self._ignored_depth = 0
+
+	def handle_starttag(self, tag, attrs):
+		if tag in {"script", "style", "iframe", "object"}:
+			self._ignored_depth += 1
+		elif not self._ignored_depth and tag in self._BLOCK_TAGS:
+			self.parts.append("\n")
+
+	def handle_endtag(self, tag):
+		if tag in {"script", "style", "iframe", "object"} and self._ignored_depth:
+			self._ignored_depth -= 1
+		elif not self._ignored_depth and tag in self._BLOCK_TAGS:
+			self.parts.append("\n")
+
+	def handle_data(self, data):
+		if not self._ignored_depth:
+			self.parts.append(data)
+
+
+def _plain_error_text(message):
+	parser = _PlainTextErrorParser()
+	parser.feed(str(message))
+	return " ".join(" ".join(parser.parts).split())
 
 
 def _require_manager():
@@ -40,7 +74,7 @@ def _safe_error(exc, settings=None):
 	for secret in secrets:
 		if secret:
 			message = message.replace(str(secret), "[redacted]")
-	return message[:500]
+	return _plain_error_text(message)[:500]
 
 
 @frappe.whitelist(methods=["POST"])

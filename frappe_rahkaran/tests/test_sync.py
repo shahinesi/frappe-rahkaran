@@ -6,11 +6,13 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from frappe_rahkaran.sync.service import (
+    USER_DISABLED_BY_SYNC_FIELD,
     _deactivate_missing,
     _organization_snapshot_is_complete,
     _sync_employees,
     _sync_organization,
     _sync_outcome_status,
+    _upsert_user,
     run_sync,
 )
 
@@ -343,14 +345,149 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             frappe.db.get_value("User", user_name, "email"), f"{self.national_id}@example.test"
         )
         self.assertEqual(frappe.db.get_value("Employee", employee_name, "user_id"), user_name)
-        self.assertEqual(frappe.db.get_value("User", user_name, "enabled"), 0)
+        self.assertEqual(frappe.db.get_value("User", user_name, "enabled"), 1)
+        self.assertEqual(frappe.db.get_value("User", user_name, "send_welcome_email"), 0)
+        self.assertEqual(
+            frappe.db.get_value("User", user_name, "custom_rahkaran_mobile_managed"), 1
+        )
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee_name, "custom_rahkaran_mobile_managed"), 1
+        )
         self.assertEqual(frappe.db.get_value("User", user_name, "custom_rahkaran_managed"), 1)
         self.assertEqual(first["employees_created"], 1)
         self.assertEqual(second["employees_updated"], 0)
         self.assertEqual(second["employees_unchanged"], 1)
-        self.assertEqual(first["users_pending_activation"], 1)
-        self.assertEqual(second["users_pending_activation"], 1)
+        self.assertEqual(first["users_pending_activation"], 0)
+        self.assertEqual(second["users_pending_activation"], 0)
         self.assertEqual(second["users_updated"], 0)
+
+    def test_integration_disabled_user_can_be_reactivated_but_manual_disable_is_preserved(self):
+        user = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": f"{self.national_id}@example.test",
+                "username": self.national_id,
+                "first_name": "Test Employee",
+                "user_type": "System User",
+                "enabled": 1,
+                "custom_rahkaran_managed": 1,
+                USER_DISABLED_BY_SYNC_FIELD: 0,
+            }
+        ).insert(ignore_permissions=True)
+
+        result = _upsert_user(
+            self.national_id, "Test Employee", None, "Inactive", self.settings, False
+        )[1]
+        self.assertEqual(result, "updated_inactive")
+        self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 0)
+        self.assertEqual(frappe.db.get_value("User", user.name, USER_DISABLED_BY_SYNC_FIELD), 1)
+
+        result = _upsert_user(
+            self.national_id, "Test Employee", None, "Active", self.settings, False
+        )[1]
+        self.assertEqual(result, "updated")
+        user.reload()
+        self.assertEqual(user.enabled, 1)
+        self.assertEqual(user.get(USER_DISABLED_BY_SYNC_FIELD), 0)
+
+    def test_manual_status_change_clears_sync_disable_marker_and_is_not_reversed(self):
+        user = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": f"{self.national_id}@example.test",
+                "username": self.national_id,
+                "first_name": "Test Employee",
+                "user_type": "System User",
+                "enabled": 0,
+                "custom_rahkaran_managed": 1,
+                USER_DISABLED_BY_SYNC_FIELD: 1,
+            }
+        ).insert(ignore_permissions=True)
+
+        user.enabled = 1
+        user.save(ignore_permissions=True)
+        self.assertEqual(user.get(USER_DISABLED_BY_SYNC_FIELD), 0)
+        user.enabled = 0
+        user.save(ignore_permissions=True)
+        self.assertEqual(user.get(USER_DISABLED_BY_SYNC_FIELD), 0)
+        result = _upsert_user(
+            self.national_id, "Test Employee", None, "Active", self.settings, False
+        )[1]
+        self.assertEqual(result, "pending_activation")
+        self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 0)
+
+    def test_blank_rahkaran_mobile_preserves_manually_entered_user_mobile(self):
+        user = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": f"{self.national_id}@example.test",
+                "username": self.national_id,
+                "first_name": "Test Employee",
+                "user_type": "System User",
+                "enabled": 1,
+                "mobile_no": "09120000000",
+                "custom_rahkaran_managed": 1,
+                USER_DISABLED_BY_SYNC_FIELD: 0,
+            }
+        ).insert(ignore_permissions=True)
+        result = _upsert_user(
+            self.national_id, "Test Employee", None, "Active", self.settings, False
+        )[1]
+        self.assertEqual(result, "unchanged")
+        self.assertEqual(frappe.db.get_value("User", user.name, "mobile_no"), "09120000000")
+
+    def test_source_mobile_updates_owned_values_and_preserves_manual_overrides(self):
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+
+        def sync_once():
+            with patch("frappe_rahkaran.sync.service._read_section", return_value=self.section):
+                return _sync_employees(self.settings, self.section, organization, False)[0]
+
+        sync_once()
+        employee_name = frappe.db.get_value(
+            "Employee", {"custom_rahkaran_employee_id": self.external_id}, "name"
+        )
+        user_name = frappe.db.get_value("User", {"username": self.national_id}, "name")
+        self.assertTrue(employee_name)
+        self.assertTrue(user_name)
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee_name, "cell_number"), "09120000000"
+        )
+        self.assertEqual(frappe.db.get_value("User", user_name, "mobile_no"), "09120000000")
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee_name, "custom_rahkaran_mobile_managed"), 1
+        )
+        self.assertEqual(
+            frappe.db.get_value("User", user_name, "custom_rahkaran_mobile_managed"), 1
+        )
+
+        self.section["rows"][0]["mobile"] = "09121111111"
+        sync_once()
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee_name, "cell_number"), "09121111111"
+        )
+        self.assertEqual(frappe.db.get_value("User", user_name, "mobile_no"), "09121111111")
+
+        employee = frappe.get_doc("Employee", employee_name)
+        employee.cell_number = "09350000000"
+        employee.save(ignore_permissions=True)
+        user = frappe.get_doc("User", user_name)
+        user.mobile_no = "09360000000"
+        user.save(ignore_permissions=True)
+        self.assertEqual(employee.get("custom_rahkaran_mobile_managed"), 0)
+        self.assertEqual(user.get("custom_rahkaran_mobile_managed"), 0)
+
+        self.section["rows"][0]["mobile"] = "09122222222"
+        sync_once()
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee_name, "cell_number"), "09350000000"
+        )
+        self.assertEqual(frappe.db.get_value("User", user_name, "mobile_no"), "09360000000")
 
     def test_dry_run_does_not_create_employee_or_user(self):
         organization = {

@@ -1,5 +1,4 @@
 import math
-from collections import Counter
 
 import frappe
 from frappe import _
@@ -78,7 +77,7 @@ def read_report(path):
 
 
 def inspect_report(path):
-	"""Return safe report metadata and categorical NodeType counts, never report rows."""
+	"""Return safe report metadata and NodeType cardinality, never report row values."""
 	result = []
 	for section in read_report(path):
 		item = {
@@ -87,27 +86,14 @@ def inspect_report(path):
 			"total_rows": len(section["rows"]),
 		}
 		if "NodeType" in {column["name"] for column in section["columns"]}:
-			counts = Counter()
-			for row in section["rows"]:
-				value = row.get("NodeType")
-				if value is None or value == "":
-					key = None
-				elif isinstance(value, (str, int, float, bool)):
-					key = str(value).strip() or None
-					# NodeType is a categorical field. Bound output size and suppress
-					# values that resemble personal identifiers or contact details.
-					if key is not None and (
-						len(key) > 64
-						or "@" in key
-						or sum(character.isdigit() for character in key) >= 8
-					):
-						key = "__redacted__"
-				else:
-					key = "__invalid__"
-				counts[key] += 1
-			item["node_type_counts"] = [
-				{"value": value, "count": count}
-				for value, count in sorted(counts.items(), key=lambda pair: pair[0] or "")
-			]
+			values = {
+				str(row.get("NodeType")).strip()
+				for row in section["rows"]
+				if isinstance(row.get("NodeType"), (str, int, float, bool))
+				and str(row.get("NodeType")).strip()
+			}
+			# NodeType is report data. Until exact enum values have been reviewed
+			# and allowlisted, expose only the distinct count, never the values.
+			item["node_type_distinct_count"] = len(values)
 		result.append(item)
 	return result

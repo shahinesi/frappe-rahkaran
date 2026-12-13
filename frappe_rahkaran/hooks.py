@@ -16,9 +16,12 @@ fixtures = [
                 "in",
                 [
                     "User-custom_rahkaran_managed",
+                    "User-custom_rahkaran_disabled_by_sync",
+                    "User-custom_rahkaran_mobile_managed",
                     "Department-custom_rahkaran_department_id",
                     "Designation-custom_rahkaran_designation_id",
                     "Employee-custom_rahkaran_employee_id",
+                    "Employee-custom_rahkaran_mobile_managed",
                     "Issue-custom_rahkaran_employee",
                 ],
             ]
@@ -41,7 +44,11 @@ has_permission = {
 }
 
 doc_events = {
+    "User": {
+        "before_save": "frappe_rahkaran.sync.service.clear_manual_user_managed_markers",
+    },
     "Employee": {
+        "before_save": "frappe_rahkaran.organization.clear_manual_employee_mobile_marker",
         "validate": "frappe_rahkaran.organization.validate_reports_to_chain",
         "on_update": "frappe_rahkaran.organization.sync_employee_issue_role",
         "on_trash": "frappe_rahkaran.organization.remove_employee_issue_role",
