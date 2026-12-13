@@ -687,6 +687,13 @@ def _sync_employees(settings, section, organization, dry_run):
         if user_name and not doc.user_id:
             doc.user_id = user_name
             doc.save(ignore_permissions=True)
+        # Employee hooks may update the linked User (for example, to assign
+        # the employee role). Reassert the pending state after that linkage.
+        if user_name and user_result == "pending_activation":
+            user_doc = frappe.get_doc("User", user_name)
+            if user_doc.enabled:
+                user_doc.enabled = 0
+                user_doc.save(ignore_permissions=True)
 
     if not dry_run:
         for employee_id, manager_id in manager_graph.items():

@@ -105,6 +105,8 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertEqual(first["employees_created"], 1)
         self.assertEqual(second["employees_updated"], 1)
         self.assertEqual(first["users_pending_activation"], 1)
+        self.assertEqual(second["users_pending_activation"], 1)
+        self.assertEqual(second["users_updated"], 0)
 
     def test_dry_run_does_not_create_employee_or_user(self):
         organization = {
