@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # Extend an existing, complete Frappe/ERPNext v17 runtime without rebuilding its
 # framework or replacing its installed applications.
 ARG BASE_IMAGE
