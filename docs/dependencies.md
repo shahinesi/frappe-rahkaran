@@ -1,11 +1,10 @@
 # وابستگی‌ها
 
-- Frappe `>=17.0.0-dev,<18.0.0`
-- ERPNext `>=17.0.0-dev,<18.0.0`
-- Python `>=3.14` مطابق محیط Stage بررسی‌شده
-- Python package `pyodbc >=5.1,<6`
-- Microsoft ODBC Driver for SQL Server و unixODBC در image runtime، با نسخهٔ سازگار با سیستم‌عامل image
-- Redis برای قفل هم‌زمانی Sync
-- SQL Server View و کاربر محدود به SELECT؛ قرارداد نام ستون‌ها و معانی داده باید از DBA/مالک راهکاران دریافت شود.
+- Frappe: `>=17.0.0-dev,<18.0.0`
+- ERPNext: `>=17.0.0-dev,<18.0.0`
+- HRMS: `>=17.0.0-dev,<18.0.0`
+- Python: مطابق نسخهٔ پشتیبانی‌شده در نصب Frappe هدف
+- Redis و Scheduler استاندارد Frappe برای Cache، قفل و اجرای زمان‌بندی‌شده
+- HTTP client و رمزنگاری RSA موجود در وابستگی‌های اعلام‌شدهٔ اپ
 
-هیچ وابستگی به Frappe Helpdesk، HRMS، Telephony یا Insights در package یا hooks تعریف نشده است. SQL Server driver و دسترسی شبکه جزو image/runtime هستند و صرف نصب `pyodbc` کافی نیست.
+گواهی TLS سرور راهکاران باید در محیط مقصد معتبر باشد. برای رمزنگاری نشست و درخواست HTTP از وابستگی‌های پایتونی سازگار با نسخهٔ اپ استفاده می‌شود.

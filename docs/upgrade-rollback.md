@@ -2,14 +2,17 @@
 
 ## ارتقا
 
-1. تغییرات نسخه و حداقل نسخه Frappe/ERPNext را بخوانید.
-2. Backup کامل قابل‌بازیابی و image فعلی Stage تهیه و تأیید کنید.
-3. روی restore/test site ابتدا `install-app` یا `migrate` لازم را اجرا و Smoke Test بگیرید.
-4. image جدید را فقط به سرویس‌های Stage وصل کنید و وضعیت UI، API، Job و log را بسنجید.
-5. در صورت قبولی، گزارش آمادگی Production تهیه کنید؛ این repository هیچ استقرار Production را اجرا نمی‌کند.
+1. نسخهٔ Frappe، ERPNext، HRMS و اپ را ثبت کنید.
+2. Release جدید اپ و تغییرات DocType/Fixture آن را بازبینی کنید.
+3. از دیتابیس، فایل‌های عمومی و خصوصی و تنظیم سایت Backup بگیرید و سلامت آرشیوها را بررسی کنید.
+4. تغییرات را ابتدا در Bench آزمایشی سازگار بررسی کنید.
+5. اپ را روی Site هدف ارتقا دهید، Migration را اجرا کنید و Sync را ابتدا به‌شکل Dry Run بررسی کنید.
+6. سازگاری Desk، Permission، Scheduler و گزارش‌ها را ثبت کنید.
+
+Build asset و Restart ممکن است روی تمام Siteهای همان Bench اثر بگذارد؛ پیش از اجرای آن دامنهٔ اثر را بر اساس توپولوژی واقعی تعیین کنید.
 
 ## بازگشت
 
-اگر Migration شکست خورد، image قبلی را دوباره اجرا کنید. اگر schema تغییر کرده باشد، سایت Stage را از آخرین Backup کامل restore کنید و سپس سازگاری image قبلی را بسنجید. صرفاً کد را downgrade نکنید وقتی دیتابیس مهاجرت کرده است.
+اگر Migration شکست خورد، ابتدا سرویس و خطا را بررسی کنید. Downgrade کد به‌تنهایی دیتابیسی را که Migration شده بازنمی‌گرداند. بازگشت داده باید با Backup سازگار و روش بازیابی Frappe اجرا شود.
 
-از `uninstall-app frappe_rahkaran` به‌عنوان راهکار بازگشت استفاده نکنید: uninstall ممکن است Custom Fieldهای لازم برای نگاشت را حذف کند. Employeeها و Issueها دادهٔ ERPNext هستند؛ آن‌ها را حذف نکنید. Helpdesk نیز تا تکمیل مهاجرت داده‌های تاریخی و تأیید جداگانه نصب می‌ماند.
+از `uninstall-app` به‌عنوان روش عمومی Rollback استفاده نکنید؛ ممکن است Fixtureها و Custom Fieldها حذف شوند. رکوردهای Employee، User، Department، Designation یا Issue را برای Rollback کورکورانه حذف نکنید. پیش از هر بازیابی، Site مقصد و Backup را دوباره تطبیق دهید.

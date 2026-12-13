@@ -1,54 +1,29 @@
 # نصب و تنظیم
 
-## نصب روی Stage
+## نصب عمومی
 
-1. نسخهٔ Frappe و ERPNext، وابستگی‌های سیستم‌عامل و سلامت سایت Stage را ثبت کنید.
-2. از دیتابیس، فایل‌های عمومی و خصوصی و تنظیم سایت Backup قابل‌بازیابی بگیرید.
-3. تصویر Stage را با اپ و درایور ODBC موردنیاز بسازید؛ قبل از دسترسی به شبکهٔ SQL Server، package و Driver را داخل همان تصویر بررسی کنید.
-4. اپ را روی سایت Stage نصب و سپس Migration را اجرا کنید. ابتدا روی سایت بازیابی/آزمایشی اجرا شود.
-5. Backup و image قبلی را نگه دارید تا بازگشت از طریق image قبلی یا restore ممکن باشد.
+اپ به Frappe، ERPNext و HRMS سازگار با v17 نیاز دارد. اپ را به Bench موجود دریافت کنید و فقط روی Site موردنظر نصب کنید:
 
 ```bash
-bench get-app --branch main frappe_rahkaran https://github.com/shahinesi/frappe-rahkaran
-bench --site <stage-site> install-app frappe_rahkaran
-bench --site <stage-site> migrate
+bench get-app --branch <release-branch> frappe_rahkaran <repository-url>
+bench --site <site-name> install-app frappe_rahkaran
+bench --site <site-name> migrate
 ```
 
-## تنظیم اتصال محرمانه
+ساخت assetها فقط در صورت تغییر فایل‌های رابط کاربری لازم است. پیش از Migration از روش Backup و بازیابی متناسب با نصب خود استفاده کنید.
 
-رمز در `Rahkaran Settings` یا Git ذخیره نمی‌شود. یکی از دو روش را در محیط runtime انتخاب کنید:
+## تنظیم اتصال
 
-- Environment: `RAHKARAN_SQL_SERVER`, `RAHKARAN_SQL_DATABASE`, `RAHKARAN_SQL_USERNAME`, `RAHKARAN_SQL_PASSWORD`; اختیاری: `RAHKARAN_SQL_DRIVER`, `RAHKARAN_SQL_TIMEOUT`, `RAHKARAN_SQL_ENCRYPT`, `RAHKARAN_SQL_TRUST_SERVER_CERTIFICATE`.
-- `site_config.json`: کلید `rahkaran_sql` با همان نام‌های کوچک `server`, `database`, `username`, `password`, `driver`, `timeout`, `encrypt`, `trust_server_certificate`.
+با حساب دارای مجوز `System Manager`، `Rahkaran Settings` را باز کنید و Base URL، Username، Password، Timeout، روش Login و فعال‌بودن اتصال را وارد کنید. Password فیلد حساس Frappe است؛ اپ آن را از پاسخ‌های API و Logها حذف می‌کند.
 
-برای SQL یک حساب اختصاصی با دسترسی SELECT فقط روی View تعیین‌شده بسازید. گزینهٔ ODBC با `ApplicationIntent=ReadOnly` و حالت readonly تنظیم می‌شود؛ مجوز دیتابیس همچنان کنترل اصلی است. مقدار رمز را در ترمینال مشترک یا چت وارد نکنید.
+Base URL باید HTTPS باشد و اعتبارسنجی TLS فعال بماند. Timeout مثبت و محدود تنظیم کنید. سپس Test Login و Test Connection را اجرا کنید. نتیجهٔ موفق Login فقط نشست احراز هویت را تأیید می‌کند؛ برای تأیید گزارش، هر گزارش را جداگانه تست کنید.
 
-## تنظیم View و نگاشت
+## تنظیم گزارش و نگاشت
 
-در Desk، `Rahkaran Settings` را با کاربر System Manager باز کنید. schema و نام View را وارد کنید. نمونهٔ ساختاری زیر فقط قالب است؛ نام ستون‌ها را با خروجی واقعی DBA جایگزین کنید:
+مسیر گزارش کارکنان و ساختار سازمانی، سقف ردیف، Company، دامنهٔ ایمیل، ستون‌های منبع، مقدارهای وضعیت فعال و قواعد Snapshot در Settings قابل تنظیم‌اند. مسیرهای پیش‌فرض صرفاً مقدار آغازین هستند.
 
-```json
-{
-  "employee_id": "<external_employee_id_column>",
-  "employee_name": "<full_name_column>",
-  "email": "<work_email_column>",
-  "manager_id": "<manager_employee_id_column>",
-  "company": "<erpnext_company_name_column>",
-  "department": "<department_name_column>",
-  "designation": "<designation_name_column>",
-  "gender": "<gender_name_column>",
-  "date_of_birth": "<birth_date_column>",
-  "date_of_joining": "<join_date_column>"
-}
-```
+ابتدا از Inspect/Test Report برای ثبت `Title`، `Headers` و نمونهٔ داده استفاده کنید. نگاشت ستون‌ها را تنها پس از تطبیق با پاسخ واقعی تنظیم کنید. تاریخ استخدام و رابطهٔ مدیر از ستون‌های تأییدنشده حدس زده نمی‌شوند. پیش از اولین نوشتن، Dry Run اجرا و شمارنده‌ها و خطاها بازبینی شوند.
 
-`employee_id` و `employee_name` لازم‌اند؛ جنسیت، تاریخ تولد و تاریخ شروع برای ساخت Employee تازه لازم هستند. ایمیل فقط به User موجود وصل می‌شود؛ کاربر خودکار ساخته نمی‌شود. `default_company` در صورت نبود مقدار Company در منبع، برای ایجاد Employee به‌کار می‌رود. ابتدا Test Connection و سپس Dry Run اجرا کنید.
+## ایجاد کاربر و فعال‌سازی
 
-برای تبدیل مقادیر کدگذاری‌شدهٔ منبع به نام‌های واقعی ERPNext، از `Value Mapping (JSON)` استفاده کنید. فقط Company، Department، Designation، Gender و Status قابل نگاشت‌اند. نمونهٔ زیر صرفاً شکل تنظیم است و مقادیر باید از View واقعی استخراج شوند:
-
-```json
-{
-  "gender": {"<source_code_a>": "<ERPNext Gender name>", "<source_code_b>": "<ERPNext Gender name>"},
-  "status": {"<source_status>": "Active"}
-}
-```
+Sync کاربر را بدون گذرواژهٔ مشترک می‌سازد. آماده‌بودن ورود نیازمند سازوکار Password Setup استاندارد و ارسال امن پیام است. ابتدا پیکربندی SMTP را با ابزار استاندارد Frappe آزمایش کنید؛ تا زمان تأیید ارسال و فرایند فعال‌سازی، User به‌عنوان حساب در انتظار فعال‌سازی گزارش می‌شود.
