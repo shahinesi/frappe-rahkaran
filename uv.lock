@@ -1,0 +1,19 @@
+version = 1
+revision = 5
+requires-python = ">=3.14"
+
+[[package]]
+name = "frappe-rahkaran"
+source = { editable = "." }
+dependencies = [
+    { name = "jalaali" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "jalaali", specifier = "==0.0.1" }]
+
+[[package]]
+name = "jalaali"
+version = "0.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/68/e8/7f7bf0360ae53ec038b6e844ba54031aafcef686194c32d37e74f7ca5508/jalaali-0.0.1.tar.gz", hash = "sha256:638ee4ff50b58a96df327419206c4ddc58a0c222bf985cb061f1f73f7590c18e", size = 3098, upload-time = "2016-10-06T19:17:14.669Z" }

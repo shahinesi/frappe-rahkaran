@@ -1,5 +1,5 @@
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import frappe
@@ -7,7 +7,10 @@ from frappe.tests.utils import FrappeTestCase
 
 from frappe_rahkaran.sync.service import (
     _deactivate_missing,
+    _organization_snapshot_is_complete,
     _sync_employees,
+    _sync_outcome_status,
+    run_sync,
 )
 
 
@@ -31,6 +34,8 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.settings.approved_snapshot_row_count = 0
         self.settings.smtp_verified = 0
         self.settings.send_welcome_email = 0
+        self.settings.employee_report_status = "Verified"
+        self.settings.organization_report_status = "Verified"
         self.gender = (
             "Male"
             if frappe.db.exists("Gender", "Male")
@@ -44,7 +49,9 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                 {"name": name, "label": name}
                 for name in (
                     "id",
+                    "employeeCode",
                     "nationalId",
+                    "mobile",
                     "fullName",
                     "statusTitle",
                     "hireDate",
@@ -55,7 +62,9 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             "rows": [
                 {
                     "id": self.external_id,
+                    "employeeCode": f"E-{uuid4().hex[:8]}",
                     "nationalId": self.national_id,
+                    "mobile": "09120000000",
                     "fullName": "کارمند آزمایشی چندبخشی",
                     "statusTitle": "فعال",
                     "hireDate": "2020-03-15",
@@ -67,7 +76,9 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.settings.employee_field_mapping = json.dumps(
             {
                 "employee_id": "id",
+                "employee_number": "employeeCode",
                 "national_id": "nationalId",
+                "mobile_no": "mobile",
                 "full_name": "fullName",
                 "employee_status": "statusTitle",
                 "date_of_joining": "hireDate",
@@ -75,6 +86,243 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                 "gender": "gender",
             }
         )
+
+    def _run_sync_with_employee_counts(
+        self, dry_run, employee_error=None, employee_counts=None, records_read=10
+    ):
+        lock = Mock()
+        lock.acquire.return_value = True
+        organization = {
+            "departments_created": 0,
+            "departments_updated": 0,
+            "designations_created": 0,
+            "designations_updated": 0,
+            "organization_skipped": 0,
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+            "warnings": [],
+        }
+        employee_counts = employee_counts or {
+            "employees_created": 2,
+            "employees_updated": 3,
+            "employees_unchanged": 0,
+            "users_created": 1,
+            "users_updated": 4,
+            "users_unchanged": 0,
+            "users_pending_activation": 0,
+            "records_skipped": 0,
+            "warnings": set(),
+            "item_errors": [],
+            "snapshot_safe": True,
+        }
+        with (
+            patch("frappe_rahkaran.sync.service.frappe.cache") as cache,
+            patch(
+                "frappe_rahkaran.sync.service.frappe.get_single", return_value=self.settings
+            ),
+            patch(
+                "frappe_rahkaran.sync.service._sync_organization", return_value=organization
+            ),
+            patch("frappe_rahkaran.sync.service._read_section", return_value=self.section),
+            patch(
+                "frappe_rahkaran.sync.service._sync_employees",
+                side_effect=employee_error,
+                return_value=(employee_counts, records_read, set()),
+            ),
+            patch("frappe_rahkaran.sync.service._deactivate_missing", return_value=0),
+        ):
+            cache.return_value.lock.return_value = lock
+            return run_sync(dry_run=dry_run)
+
+    def test_run_sync_logs_dry_run_and_separate_employee_user_counts(self):
+        result = self._run_sync_with_employee_counts(dry_run=True)
+        log = frappe.get_doc("Rahkaran Sync Log", result["log"])
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(log.status, "Dry Run")
+        self.assertEqual(log.dry_run, 1)
+        self.assertEqual(log.records_created, 3)
+        self.assertEqual(log.employees_created, 2)
+        self.assertEqual(log.users_created, 1)
+        self.assertEqual(log.records_updated, 7)
+        self.assertEqual(log.employees_updated, 3)
+        self.assertEqual(log.users_updated, 4)
+        self.assertEqual(len(log.item_errors), 0)
+        self.assertFalse(frappe.has_permission("Rahkaran Sync Log", "read", user="Guest"))
+        self.assertFalse(
+            frappe.has_permission("Rahkaran Sync Log Detail", "read", user="Guest")
+        )
+
+    def test_run_sync_marks_all_rejected_employee_rows_failed(self):
+        counts = {
+            "employees_created": 0,
+            "employees_updated": 0,
+            "employees_unchanged": 0,
+            "users_created": 0,
+            "users_updated": 0,
+            "users_unchanged": 0,
+            "users_pending_activation": 0,
+            "records_skipped": 5,
+            "warnings": {"Employee status is missing or unmapped."},
+            "snapshot_safe": False,
+            "item_errors": [],
+        }
+        result = self._run_sync_with_employee_counts(
+            dry_run=True, employee_counts=counts, records_read=5
+        )
+        log = frappe.get_doc("Rahkaran Sync Log", result["log"])
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "Failed")
+        self.assertEqual(log.status, "Failed")
+        self.assertEqual(log.dry_run, 1)
+
+    def test_run_sync_preserves_no_changes_for_current_rows(self):
+        counts = {
+            "employees_created": 0,
+            "employees_updated": 0,
+            "employees_unchanged": 2,
+            "users_created": 0,
+            "users_updated": 0,
+            "users_unchanged": 2,
+            "users_pending_activation": 0,
+            "records_skipped": 0,
+            "warnings": set(),
+            "snapshot_safe": True,
+            "item_errors": [],
+        }
+        result = self._run_sync_with_employee_counts(
+            dry_run=False, employee_counts=counts, records_read=2
+        )
+        log = frappe.get_doc("Rahkaran Sync Log", result["log"])
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "No Changes")
+        self.assertEqual(log.status, "No Changes")
+
+    def test_unverified_report_schemas_block_real_sync_and_mark_dry_run_partial(self):
+        self.settings.employee_report_status = "Changed"
+        real_result = self._run_sync_with_employee_counts(dry_run=False)
+        real_log = frappe.get_doc("Rahkaran Sync Log", real_result["log"])
+
+        self.assertFalse(real_result["ok"])
+        self.assertEqual(real_result["status"], "Failed")
+        self.assertEqual(real_log.status, "Failed")
+        self.assertIn("must be verified", real_result["error"])
+
+        dry_result = self._run_sync_with_employee_counts(dry_run=True)
+        dry_log = frappe.get_doc("Rahkaran Sync Log", dry_result["log"])
+        self.assertFalse(dry_result["ok"])
+        self.assertEqual(dry_result["status"], "Partial Success")
+        self.assertEqual(dry_log.status, "Partial Success")
+        self.assertIn("not verified", dry_log.warning_message)
+
+    def test_organization_stale_link_clear_requires_complete_attested_snapshot(self):
+        settings = frappe._dict(
+            organization_full_snapshot_verified=1,
+            organization_report_status="Verified",
+            max_rows=20,
+        )
+        section = {"rows": [{}, {}]}
+        graph = {"node_count": 2, "missing_parents": []}
+        self.assertTrue(_organization_snapshot_is_complete(settings, section, graph))
+
+        settings.organization_full_snapshot_verified = 0
+        self.assertFalse(_organization_snapshot_is_complete(settings, section, graph))
+        settings.organization_full_snapshot_verified = 1
+        self.assertFalse(_organization_snapshot_is_complete(settings, {"rows": []}, graph))
+        self.assertFalse(
+            _organization_snapshot_is_complete(
+                settings, {"rows": [{}, {}], "truncated": True}, graph
+            )
+        )
+        self.assertFalse(
+            _organization_snapshot_is_complete(
+                settings, section, {"node_count": 2, "missing_parents": ["outside"]}
+            )
+        )
+
+    def test_run_sync_persists_safe_item_details_on_parent_log(self):
+        employee_counts = {
+            "employees_created": 1,
+            "employees_updated": 0,
+            "employees_unchanged": 0,
+            "users_created": 0,
+            "users_updated": 0,
+            "users_unchanged": 0,
+            "users_pending_activation": 0,
+            "records_skipped": 0,
+            "warnings": set(),
+            "snapshot_safe": True,
+            "item_errors": [
+                {
+                    "source": "Employee Report",
+                    "stage": "Employee Validation",
+                    "field": "date_of_joining",
+                    "employee_code": "E-123",
+                    "employee_name": "Test Employee",
+                    "safe_reason": "A verified date of joining is required.",
+                    "severity": "Error",
+                    "result": "Skipped",
+                    "action": "Correct the mapping and rerun synchronization.",
+                }
+            ],
+        }
+        result = self._run_sync_with_employee_counts(
+            dry_run=False, employee_counts=employee_counts, records_read=1
+        )
+        log = frappe.get_doc("Rahkaran Sync Log", result["log"])
+
+        self.assertEqual(log.status, "Partial Success")
+        self.assertEqual(len(log.item_errors), 1)
+        detail = log.item_errors[0]
+        self.assertEqual(detail.source, "Employee Report")
+        self.assertEqual(detail.employee_code, "E-123")
+        self.assertEqual(detail.employee_name, "Test Employee")
+        self.assertEqual(detail.severity, "Error")
+        self.assertEqual(detail.result, "Skipped")
+        self.assertNotIn("national_id", detail.as_dict())
+        self.assertNotIn("mobile", detail.as_dict())
+
+    def test_employee_item_error_uses_only_allowed_identity_and_safe_reason(self):
+        section = json.loads(json.dumps(self.section))
+        section["rows"][0]["statusTitle"] = "UNMAPPED-STATUS"
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+
+        result, _, _ = _sync_employees(self.settings, section, organization, False)
+
+        detail = result["item_errors"][0]
+        self.assertEqual(detail["employee_code"], section["rows"][0]["employeeCode"])
+        self.assertEqual(detail["employee_name"], section["rows"][0]["fullName"])
+        self.assertEqual(detail["safe_reason"], "Employee status is missing or unmapped.")
+        for forbidden in (self.national_id, section["rows"][0]["mobile"]):
+            self.assertNotIn(forbidden, json.dumps(result["item_errors"]))
+        self.assertNotIn(section["rows"][0]["nationalId"], json.dumps(result["item_errors"]))
+
+    def test_run_sync_failure_log_never_persists_raw_exception_values(self):
+        private_values = (
+            f"national_id={self.national_id} password=private-pass "
+            "cookie=private-cookie report_row=Person Private"
+        )
+        result = self._run_sync_with_employee_counts(
+            dry_run=False, employee_error=ValueError(private_values)
+        )
+        log = frappe.get_doc("Rahkaran Sync Log", result["log"])
+        settings = frappe.get_single("Rahkaran Settings")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(log.status, "Failed")
+        self.assertEqual(log.error_message, "Synchronization failed (ValueError).")
+        self.assertEqual(settings.last_sync_error, log.error_message)
+        for secret in (self.national_id, "private-pass", "private-cookie", "Person Private"):
+            self.assertNotIn(secret, log.error_message)
 
     def test_create_is_idempotent_and_preserves_national_id_as_text(self):
         organization = {
@@ -103,7 +351,8 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertEqual(frappe.db.get_value("User", user_name, "enabled"), 0)
         self.assertEqual(frappe.db.get_value("User", user_name, "custom_rahkaran_managed"), 1)
         self.assertEqual(first["employees_created"], 1)
-        self.assertEqual(second["employees_updated"], 1)
+        self.assertEqual(second["employees_updated"], 0)
+        self.assertEqual(second["employees_unchanged"], 1)
         self.assertEqual(first["users_pending_activation"], 1)
         self.assertEqual(second["users_pending_activation"], 1)
         self.assertEqual(second["users_updated"], 0)
@@ -142,12 +391,75 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         with patch("frappe_rahkaran.sync.service._read_section", return_value=self.section):
             result, _, _ = _sync_employees(self.settings, self.section, organization, False)
         self.assertEqual(result["employees_created"], 0)
-        self.assertEqual(result["users_created"], 0)
+        self.assertEqual(result["users_created"], 1)
+        self.assertEqual(result["users_pending_employee"], 1)
+        self.assertFalse(
+            frappe.db.exists("Employee", {"custom_rahkaran_employee_id": self.external_id})
+        )
+        user_name = frappe.db.get_value("User", {"username": self.national_id}, "name")
+        self.assertTrue(user_name)
+        self.assertEqual(frappe.db.get_value("User", user_name, "enabled"), 0)
+        self.assertEqual(frappe.db.get_value("User", user_name, "custom_rahkaran_managed"), 1)
+        self.assertNotIn("Rahkaran Employee", frappe.get_roles(user_name))
+        self.assertNotIn("Support Team", frappe.get_roles(user_name))
+        self.assertFalse(result["snapshot_safe"])
+
+    def test_dry_run_without_hire_date_predicts_pending_user_without_writes(self):
+        self.settings.employee_field_mapping = json.dumps(
+            {
+                "employee_id": "id",
+                "national_id": "nationalId",
+                "full_name": "fullName",
+                "employee_status": "statusTitle",
+            }
+        )
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+        with patch("frappe_rahkaran.sync.service._read_section", return_value=self.section):
+            result, _, _ = _sync_employees(self.settings, self.section, organization, True)
+        self.assertEqual(result["users_created"], 1)
+        self.assertEqual(result["users_pending_employee"], 1)
         self.assertFalse(
             frappe.db.exists("Employee", {"custom_rahkaran_employee_id": self.external_id})
         )
         self.assertFalse(frappe.db.exists("User", {"username": self.national_id}))
-        self.assertFalse(result["snapshot_safe"])
+
+    def test_employee_failure_disables_managed_user_and_removes_employee_role(self):
+        user = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": f"{self.national_id}@example.test",
+                "username": self.national_id,
+                "first_name": "Test Employee",
+                "user_type": "System User",
+                "enabled": 1,
+                "custom_rahkaran_managed": 1,
+            }
+        ).insert(ignore_permissions=True)
+        user.add_roles("Rahkaran Employee")
+        self.settings.employee_field_mapping = json.dumps(
+            {
+                "employee_id": "id",
+                "national_id": "nationalId",
+                "full_name": "fullName",
+                "employee_status": "statusTitle",
+            }
+        )
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+        with patch("frappe_rahkaran.sync.service._read_section", return_value=self.section):
+            result, _, _ = _sync_employees(self.settings, self.section, organization, False)
+        self.assertEqual(result["users_pending_employee"], 1)
+        self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 0)
+        self.assertNotIn("Rahkaran Employee", frappe.get_roles(user.name))
 
     def test_unmapped_status_blocks_updates_and_snapshot_deactivation(self):
         self.section["rows"][0]["statusTitle"] = "وضعیت ناشناخته"
@@ -176,4 +488,32 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             "Bulk deactivation skipped: full Snapshot, valid rows "
             "and exact count were not approved",
             counts["warnings"],
+        )
+
+    def test_unapproved_snapshot_warning_does_not_make_noop_partial(self):
+        employee_counts = {
+            "employees_created": 0,
+            "employees_updated": 0,
+            "employees_unchanged": 2,
+            "users_created": 0,
+            "users_updated": 0,
+            "users_pending_activation": 0,
+            "users_pending_employee": 0,
+            "records_skipped": 0,
+            "item_errors": [],
+        }
+        organization = {"organization_skipped": 0}
+        warning = (
+            "Bulk deactivation skipped: full Snapshot, valid rows "
+            "and exact count were not approved"
+        )
+        self.assertEqual(
+            _sync_outcome_status(False, 2, employee_counts, organization, [warning]),
+            "No Changes",
+        )
+        self.assertEqual(
+            _sync_outcome_status(
+                False, 2, employee_counts, organization, ["Employee validation failed."]
+            ),
+            "Partial Success",
         )

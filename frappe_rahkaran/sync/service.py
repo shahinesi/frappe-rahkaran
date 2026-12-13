@@ -2,12 +2,19 @@
 
 import json
 import re
+import time
 
 import frappe
 from frappe import _
-from frappe.utils import getdate, now_datetime
+from frappe.utils import now_datetime
 
 from frappe_rahkaran.reporting.report_client import read_report
+from frappe_rahkaran.sync.dates import parse_report_date
+from frappe_rahkaran.sync.organization import (
+    build_organization_graph,
+    link_organization_employees,
+    persist_organization_graph,
+)
 
 EMPLOYEE_FIELDS = {
     "employee_id",
@@ -89,6 +96,194 @@ def _identifier(value):
     return ""
 
 
+def _employee_log_identity(values):
+    """Keep only the explicitly permitted employee code and display name in detail logs."""
+    code = values.get("employee_number")
+    name = values.get("full_name") or " ".join(
+        part for part in (values.get("first_name"), values.get("last_name")) if part
+    )
+    return {
+        "employee_code": str(code).strip()[:140] if isinstance(code, (str, int)) else "",
+        "employee_name": str(name).replace("\r", " ").replace("\n", " ").strip()[:140]
+        if name
+        else "",
+    }
+
+
+def _safe_source_value(field, value):
+    """Return only explicitly safe scalar report values; redact every identifier by default."""
+    normalized = re.sub(r"[^a-z0-9]", "", str(field or "").lower())
+    safe_fields = {
+        "employeestatus",
+        "employeestatustitle",
+        "status",
+        "statustitle",
+        "dateofjoining",
+        "employmentdate",
+        "nodetype",
+    }
+    if normalized not in safe_fields:
+        return "[redacted]" if value not in (None, "") else ""
+    if isinstance(value, (str, int, float, bool)):
+        text = str(value).replace("\r", " ").replace("\n", " ").strip()
+        digits = re.sub(r"\D", "", text)
+        if 9 <= len(digits) <= 15 and len(digits) / max(len(text), 1) >= 0.7:
+            return "[redacted]"
+        return text[:120]
+    return ""
+
+
+def _record_employee_issue(
+    details,
+    values,
+    *,
+    stage,
+    field,
+    reason,
+    severity="Error",
+    result="Skipped",
+    action,
+    source="Employee Report",
+    source_value=None,
+):
+    details.append(
+        {
+            # Select values are persisted in their canonical English form; Frappe
+            # translates the option labels at render time.
+            "source": (
+                source
+                if source in {"Employee Report", "Organization Report"}
+                else "Employee Report"
+            ),
+            "stage": _(stage),
+            "field": field,
+            **_employee_log_identity(values),
+            "source_value": _safe_source_value(field, source_value),
+            "safe_reason": _(reason),
+            "severity": severity,
+            "result": result,
+            "action": _(action),
+        }
+    )
+
+
+def _record_user_issue(details, values, user_result):
+    issues = {
+        "no_national_id": (
+            "national_id",
+            "National ID is missing; the User was not created.",
+            "Warning",
+            "Correct the source mapping, then rerun synchronization.",
+        ),
+        "invalid_national_id": (
+            "national_id",
+            "National ID is invalid; the User was not created.",
+            "Warning",
+            "Correct the national ID source, then rerun synchronization.",
+        ),
+        "user_identity_conflict": (
+            "user",
+            "The target User identity conflicts with an existing account.",
+            "Warning",
+            "Resolve the User identity issue, then rerun synchronization.",
+        ),
+        "user_email_conflict": (
+            "user",
+            "The configured User email is already assigned to another account.",
+            "Warning",
+            "Review the User email identity, then rerun synchronization.",
+        ),
+        "privileged_user_not_managed": (
+            "user",
+            "A privileged account cannot be managed by employee synchronization.",
+            "Warning",
+            "Review the existing account manually.",
+        ),
+        "user_name_missing": (
+            "user",
+            "A User display name is missing.",
+            "Warning",
+            "Correct the employee name mapping, then rerun synchronization.",
+        ),
+        "user_sync_failed": (
+            "user",
+            "Frappe could not create or update the User.",
+            "Error",
+            "Review the User account and rerun synchronization to retry safely.",
+        ),
+        "pending_employee_link": (
+            "employee",
+            "The User is kept disabled until its Employee record can be synchronized.",
+            "Warning",
+            "Resolve the Employee data issue, then rerun synchronization.",
+        ),
+    }
+    issue = issues.get(user_result)
+    if not issue:
+        return None
+    field, reason, severity, action = issue
+    _record_employee_issue(
+        details,
+        values,
+        stage="User Processing",
+        field=field,
+        reason=reason,
+        severity=severity,
+        result="Partial",
+        action=action,
+        source_value=values.get("national_id"),
+    )
+    return _(reason)
+
+
+def _upsert_pending_employee_user(values, settings, dry_run, counts):
+    """Keep a resolvable User identity without enabling or granting Employee access."""
+    national_id = values.get("national_id")
+    if national_id in (None, ""):
+        safe_warning = _record_user_issue(counts["item_errors"], values, "no_national_id")
+        if safe_warning:
+            counts["warnings"].add(safe_warning)
+        return
+
+    full_name = values.get("full_name") or " ".join(
+        part for part in (values.get("first_name"), values.get("last_name")) if part
+    )
+    try:
+        user_name, user_result = _upsert_user(
+            national_id,
+            str(full_name),
+            values.get("mobile_no"),
+            "Inactive",
+            settings,
+            dry_run,
+        )
+    except Exception:
+        user_name, user_result = None, "user_sync_failed"
+
+    if user_result in ("created_inactive",):
+        counts["users_created"] += 1
+        counts["users_inactive"] += 1
+    elif user_result == "updated_inactive":
+        counts["users_updated"] += 1
+        counts["users_inactive"] += 1
+    elif user_result == "unchanged":
+        counts["users_unchanged"] += 1
+    elif user_result == "linked_existing":
+        counts["users_linked_existing"] += 1
+    elif user_result not in ("pending_activation", "pending_employee"):
+        safe_warning = _record_user_issue(counts["item_errors"], values, user_result)
+        if safe_warning:
+            counts["warnings"].add(safe_warning)
+
+    if user_name:
+        if user_result != "linked_existing" and "Rahkaran Employee" in set(
+            frappe.get_roles(user_name)
+        ):
+            frappe.get_doc("User", user_name).remove_roles("Rahkaran Employee")
+        counts["users_pending_employee"] += 1
+        _record_user_issue(counts["item_errors"], values, "pending_employee_link")
+
+
 def _read_section(settings, report_type):
     path = (_setting(settings, f"{report_type}_report_path") or "").strip()
     title = (_setting(settings, f"{report_type}_report_title") or "").strip()
@@ -116,6 +311,19 @@ def _mapping(settings, report_type, allowed, columns, required=()):
     if set(mapping) - allowed:
         frappe.throw(_("The {0} mapping contains an unsupported target.").format(report_type))
     available = {column.get("name") for column in columns if isinstance(column, dict)}
+    if report_type == "employee":
+        # Safe defaults for the verified ActiveEmployees contract. An explicit
+        # administrator mapping always takes precedence.
+        for target, source in (
+            ("employee_id", "id"),
+            ("employee_number", "employeeCode"),
+            ("national_id", "nationalId"),
+            ("full_name", "fullName"),
+            ("mobile_no", "mobile"),
+            ("employee_status", "employeeStatusTitle"),
+        ):
+            if target not in mapping and source in available:
+                mapping[target] = source
     for target, source in mapping.items():
         if not isinstance(source, str) or source not in available:
             frappe.throw(
@@ -255,7 +463,7 @@ def _upsert_organization(settings, section, mapping, dry_run):
                     continue
                 if not parent_name:
                     result["organization_skipped"] += 1
-                    result["warnings"].append("Unresolved Department parent; child skipped")
+                    result["warnings"].append(_("Unresolved Department parent; child skipped"))
                     pending.pop(department_id)
                     progress = True
                     continue
@@ -280,7 +488,7 @@ def _upsert_organization(settings, section, mapping, dry_run):
                     result["departments_updated"] += 1
             except Exception:
                 result["organization_skipped"] += 1
-                result["warnings"].append("A Department failed ERPNext validation")
+                result["warnings"].append(_("A Department failed ERPNext validation"))
             pending.pop(department_id)
             progress = True
         if not progress:
@@ -304,7 +512,7 @@ def _upsert_organization(settings, section, mapping, dry_run):
                 result["designations_updated"] += 1
         except Exception:
             result["organization_skipped"] += 1
-            result["warnings"].append("A Designation failed ERPNext validation")
+            result["warnings"].append(_("A Designation failed ERPNext validation"))
 
     result["employee_facts"] = facts
     result["ambiguous_employee_facts"] = ambiguous
@@ -314,10 +522,15 @@ def _upsert_organization(settings, section, mapping, dry_run):
 
 
 def _merge_org_facts(values, facts, ambiguous):
-    external_id = values["employee_id"]
-    if external_id in ambiguous:
+    # Join only the two verified textual personnel-code columns. The Rahkaran
+    # record id remains the stable external identity for Employee upserts.
+    employee_code = values.get("employee_number")
+    if not isinstance(employee_code, str) or not employee_code.strip():
+        return True
+    employee_code = employee_code.strip()
+    if employee_code in ambiguous:
         return False
-    for fieldname, value in facts.get(external_id, {}).items():
+    for fieldname, value in facts.get(employee_code, {}).items():
         if value in (None, ""):
             continue
         if values.get(fieldname) not in (None, "", value):
@@ -367,9 +580,9 @@ def _employee_values(values, settings, status, dry_run=False, organization=None)
             continue
         if fieldname in ("date_of_joining", "date_of_birth"):
             try:
-                value = getdate(value)
+                value = parse_report_date(value)
             except (TypeError, ValueError):
-                frappe.throw(_("Mapped {0} is not a valid Frappe date.").format(fieldname))
+                frappe.throw(_("Mapped {0} is not a valid report date.").format(fieldname))
         data[fieldname] = value
 
     for fieldname, doctype, id_field, title_field in (
@@ -445,7 +658,17 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
         return None, "privileged_user_not_managed"
     if dry_run:
         if user_name:
-            return user_name, "updated" if _managed_user(user_name) else "linked_existing"
+            if not _managed_user(user_name):
+                return user_name, "linked_existing"
+            doc = frappe.get_doc("User", user_name)
+            if status == "Active" and not doc.enabled:
+                return user_name, "pending_activation"
+            changed = bool(full_name and doc.first_name != full_name) or bool(
+                mobile and doc.mobile_no != mobile
+            )
+            if status != "Active" and doc.enabled:
+                changed = True
+            return user_name, "updated" if changed else "unchanged"
         return email, "created" if status == "Active" else "created_inactive"
 
     active = status == "Active"
@@ -459,19 +682,31 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
         if not _managed_user(user_name):
             # Reuse an exact, non-privileged identity without taking control of its profile.
             return doc.name, "linked_existing"
-        doc.first_name = full_name or doc.first_name
-        doc.username = username
-        if mobile:
+        changed = False
+        if full_name and doc.first_name != full_name:
+            doc.first_name = full_name
+            changed = True
+        if doc.username != username:
+            doc.username = username
+            changed = True
+        if mobile and doc.mobile_no != mobile:
             doc.mobile_no = mobile
+            changed = True
         if not active:
-            doc.enabled = 0
-            doc.save(ignore_permissions=True)
-            return doc.name, "updated_inactive"
+            if doc.enabled:
+                doc.enabled = 0
+                changed = True
+            if changed:
+                doc.save(ignore_permissions=True)
+                return doc.name, "updated_inactive"
+            return doc.name, "unchanged"
         # Do not silently reactivate a previously disabled account.
         if not doc.enabled:
             return doc.name, "pending_activation"
-        doc.save(ignore_permissions=True)
-        return doc.name, "updated"
+        if changed:
+            doc.save(ignore_permissions=True)
+            return doc.name, "updated"
+        return doc.name, "unchanged"
 
     if not full_name:
         return None, "user_name_missing"
@@ -536,14 +771,30 @@ def _sync_employees(settings, section, organization, dry_run):
     if not active or active & inactive:
         frappe.throw(_("Active and inactive status mappings must be non-empty and distinct."))
 
-    canonical, warnings = [], set()
+    canonical, warnings, item_errors = [], set(), []
     snapshot_safe, seen = True, set()
+    employees_missing_mobile = 0
+    employees_missing_national_id = 0
     for row in rows:
         values = _mapped(row, mapping)
+        employees_missing_mobile += not bool(values.get("mobile_no"))
+        employees_missing_national_id += not bool(values.get("national_id"))
         employee_id = _identifier(values.get("employee_id"))
         if not employee_id or employee_id in seen:
             snapshot_safe = False
-            warnings.add("Missing or duplicate Rahkaran Employee ID")
+            warnings.add(_("Missing or duplicate Rahkaran Employee ID"))
+            _record_employee_issue(
+                item_errors,
+                values,
+                stage="Input Validation",
+                field="employee_id",
+                reason=(
+                    "Employee identifier is missing."
+                    if not employee_id
+                    else "Employee identifier is duplicated in the report."
+                ),
+                action="Correct the source identifier or mapping, then rerun synchronization.",
+            )
             continue
         seen.add(employee_id)
         values["employee_id"] = employee_id
@@ -551,30 +802,59 @@ def _sync_employees(settings, section, organization, dry_run):
             values, organization["employee_facts"], organization["ambiguous_employee_facts"]
         ):
             snapshot_safe = False
-            warnings.add("Organization report has conflicting Employee facts")
+            warnings.add(_("Organization report has conflicting Employee facts"))
+            _record_employee_issue(
+                item_errors,
+                values,
+                stage="Organization Reconciliation",
+                field="employee_number",
+                reason="Organization report contains conflicting facts for this employee.",
+                action="Review the employee code across both reports, then rerun synchronization.",
+            )
             continue
         state = _status(values.get("employee_status"), active, inactive)
         if state is None:
             snapshot_safe = False
-            warnings.add("Unknown or missing Employee status")
+            warnings.add(_("Unknown or missing Employee status"))
+            _record_employee_issue(
+                item_errors,
+                values,
+                stage="Input Validation",
+                field="employee_status",
+                reason="Employee status is missing or unmapped.",
+                source_value=values.get("employee_status"),
+                action="Map the source status value in Settings, then rerun synchronization.",
+            )
             continue
         values["status"] = state
         canonical.append(values)
 
     manager_graph = _validate_manager_graph(canonical)
+    values_by_employee_id = {row["employee_id"]: row for row in canonical}
     counts = {
         "employees_created": 0,
         "employees_updated": 0,
+        "employees_unchanged": 0,
         "users_created": 0,
         "users_updated": 0,
+        "users_unchanged": 0,
         "users_linked_existing": 0,
         "users_pending_activation": 0,
+        "users_pending_employee": 0,
         "users_inactive": 0,
+        "employees_missing_mobile": employees_missing_mobile,
+        "employees_missing_national_id": employees_missing_national_id,
+        "employees_missing_hire_date": sum(
+            not bool(row.get("date_of_joining")) for row in canonical
+        ),
+        "organization_conflicts": 0,
         "records_skipped": len(rows) - len(canonical),
         "employees_deactivated": 0,
         "warnings": warnings,
+        "item_errors": item_errors,
         "snapshot_safe": snapshot_safe,
     }
+    employee_actions = {}
     snapshot_ids = {row["employee_id"] for row in canonical}
 
     for values in canonical:
@@ -584,15 +864,36 @@ def _sync_employees(settings, section, organization, dry_run):
                 values, settings, values["status"], dry_run=dry_run, organization=organization
             )
         except Exception as exc:
+            _upsert_pending_employee_user(values, settings, dry_run, counts)
             counts["records_skipped"] += 1
             counts["snapshot_safe"] = False
             counts["warnings"].add(_safe_error(exc))
+            _record_employee_issue(
+                item_errors,
+                values,
+                stage="Employee Validation",
+                field="employee",
+                reason="Employee values failed validation.",
+                action="Review required Employee fields and mapping, then rerun synchronization.",
+            )
             continue
         existing_name = _find_one("Employee", {EMPLOYEE_EXTERNAL_ID: employee_id}, "Employee")
         if not existing_name and not data.get("date_of_joining"):
+            _upsert_pending_employee_user(values, settings, dry_run, counts)
             counts["records_skipped"] += 1
             counts["snapshot_safe"] = False
-            counts["warnings"].add("New Employee has no explicitly mapped verified date_of_joining")
+            counts["warnings"].add(
+                _("New Employee has no explicitly mapped verified date_of_joining")
+            )
+            _record_employee_issue(
+                item_errors,
+                values,
+                stage="Employee Validation",
+                field="date_of_joining",
+                reason="A verified date of joining is required for a new Employee.",
+                source_value=values.get("date_of_joining"),
+                action="Map the verified hiring date, then rerun synchronization.",
+            )
             continue
 
         national_id = values.get("national_id")
@@ -601,6 +902,17 @@ def _sync_employees(settings, section, organization, dry_run):
             part for part in (values.get("first_name"), values.get("last_name")) if part
         )
         if dry_run:
+            if existing_name:
+                current_employee = frappe.get_doc("Employee", existing_name)
+                employee_changed = any(
+                    value not in (None, "") and current_employee.get(fieldname) != value
+                    for fieldname, value in data.items()
+                )
+                employee_changed = employee_changed or (
+                    current_employee.get(EMPLOYEE_EXTERNAL_ID) != employee_id
+                )
+            else:
+                employee_changed = False
             if national_id not in (None, ""):
                 user_result = _upsert_user(
                     national_id, str(full_name), mobile, values["status"], settings, True
@@ -609,47 +921,87 @@ def _sync_employees(settings, section, organization, dry_run):
                     counts["users_created"] += 1
                 elif user_result == "updated":
                     counts["users_updated"] += 1
+                elif user_result == "unchanged":
+                    counts["users_unchanged"] += 1
                 elif user_result == "linked_existing":
                     counts["users_linked_existing"] += 1
                 elif user_result == "pending_activation":
                     counts["users_pending_activation"] += 1
                 elif user_result not in ("no_national_id",):
-                    counts["warnings"].add(user_result)
+                    safe_warning = _record_user_issue(item_errors, values, user_result)
+                    if safe_warning:
+                        counts["warnings"].add(safe_warning)
             else:
-                counts["warnings"].add("Employee has no national ID; User was not created")
-            counts["employees_updated" if existing_name else "employees_created"] += 1
+                counts["warnings"].add(
+                    _record_user_issue(item_errors, values, "no_national_id")
+                )
+            if not existing_name:
+                counts["employees_created"] += 1
+            elif employee_changed:
+                counts["employees_updated"] += 1
+            else:
+                counts["employees_unchanged"] += 1
             continue
 
         if existing_name:
             doc = frappe.get_doc("Employee", existing_name)
         else:
             if not _setting(settings, "default_company"):
+                _upsert_pending_employee_user(values, settings, dry_run, counts)
                 counts["records_skipped"] += 1
                 counts["snapshot_safe"] = False
-                counts["warnings"].add("Company is not configured")
+                counts["warnings"].add(_("Company is not configured"))
+                _record_employee_issue(
+                    item_errors,
+                    values,
+                    stage="Employee Upsert",
+                    field="company",
+                    reason="Default Company is not configured.",
+                    action="Select the Company in Settings, then rerun synchronization.",
+                )
                 continue
             doc = frappe.get_doc({"doctype": "Employee", **data, EMPLOYEE_EXTERNAL_ID: employee_id})
 
+        employee_changed = not existing_name
         for fieldname, value in data.items():
             if value not in (None, ""):
+                if doc.get(fieldname) != value:
+                    employee_changed = True
                 setattr(doc, fieldname, value)
+        if doc.get(EMPLOYEE_EXTERNAL_ID) != employee_id:
+            employee_changed = True
         setattr(doc, EMPLOYEE_EXTERNAL_ID, employee_id)
 
-        frappe.db.savepoint("rahkaran_employee_row")
-        try:
-            if existing_name:
-                doc.save(ignore_permissions=True)
-                counts["employees_updated"] += 1
-            else:
-                # Do not invent Gender or Date of Birth for mandatory HRMS fields.
-                doc.insert(ignore_permissions=True, ignore_mandatory=True)
-                counts["employees_created"] += 1
-        except Exception as exc:
-            frappe.db.rollback(save_point="rahkaran_employee_row")
-            counts["records_skipped"] += 1
-            counts["snapshot_safe"] = False
-            counts["warnings"].add(_safe_error(exc))
-            continue
+        employee_action = "created" if not existing_name else "unchanged"
+        if employee_changed:
+            frappe.db.savepoint("rahkaran_employee_row")
+            try:
+                if existing_name:
+                    doc.save(ignore_permissions=True)
+                    employee_action = "updated"
+                    counts["employees_updated"] += 1
+                else:
+                    # Do not invent Gender or Date of Birth for mandatory HRMS fields.
+                    doc.insert(ignore_permissions=True, ignore_mandatory=True)
+                    counts["employees_created"] += 1
+            except Exception as exc:
+                frappe.db.rollback(save_point="rahkaran_employee_row")
+                _upsert_pending_employee_user(values, settings, dry_run, counts)
+                counts["records_skipped"] += 1
+                counts["snapshot_safe"] = False
+                counts["warnings"].add(_safe_error(exc))
+                _record_employee_issue(
+                    item_errors,
+                    values,
+                    stage="Employee Upsert",
+                    field="employee",
+                    reason="ERPNext rejected the Employee create or update.",
+                    action="Review Employee requirements, then rerun synchronization.",
+                )
+                continue
+        else:
+            counts["employees_unchanged"] += 1
+        employee_actions[employee_id] = employee_action
 
         # Create/update a User only after Employee persistence succeeds. This
         # avoids sending a welcome message for a rejected Employee row.
@@ -663,7 +1015,9 @@ def _sync_employees(settings, section, organization, dry_run):
                 counts["warnings"].add(_safe_error(exc))
                 user_result = "user_sync_failed"
         else:
-            counts["warnings"].add("Employee has no national ID; User was not created")
+            counts["warnings"].add(
+                _record_user_issue(item_errors, values, "no_national_id")
+            )
 
         if user_result in ("created_pending_password_setup", "created"):
             counts["users_created"] += 1
@@ -673,6 +1027,8 @@ def _sync_employees(settings, section, organization, dry_run):
             counts["users_inactive"] += 1
         elif user_result == "updated":
             counts["users_updated"] += 1
+        elif user_result == "unchanged":
+            counts["users_unchanged"] += 1
         elif user_result == "updated_inactive":
             counts["users_updated"] += 1
             counts["users_inactive"] += 1
@@ -682,11 +1038,45 @@ def _sync_employees(settings, section, organization, dry_run):
             counts["users_pending_activation"] += 1
         elif user_result not in ("no_national_id", "user_sync_failed"):
             counts["records_skipped"] += 1
-            counts["warnings"].add(user_result)
+            safe_warning = _record_user_issue(item_errors, values, user_result)
+            if safe_warning:
+                counts["warnings"].add(safe_warning)
+
+        if national_id and user_result not in {
+            "created_pending_password_setup",
+            "created",
+            "created_inactive",
+            "updated",
+            "updated_inactive",
+            "unchanged",
+            "linked_existing",
+            "pending_activation",
+        }:
+            safe_warning = _record_user_issue(item_errors, values, user_result)
+            if safe_warning:
+                counts["warnings"].add(safe_warning)
 
         if user_name and not doc.user_id:
             doc.user_id = user_name
-            doc.save(ignore_permissions=True)
+            try:
+                doc.save(ignore_permissions=True)
+                if employee_actions.get(employee_id) == "unchanged":
+                    counts["employees_unchanged"] -= 1
+                    counts["employees_updated"] += 1
+                    employee_actions[employee_id] = "updated"
+            except Exception:
+                counts["records_skipped"] += 1
+                counts["snapshot_safe"] = False
+                _record_employee_issue(
+                    item_errors,
+                    values,
+                    stage="User Link",
+                    field="user_id",
+                    reason="The Employee to User link could not be saved.",
+                    severity="Error",
+                    result="Partial",
+                    action="Review the Employee and User records, then rerun synchronization.",
+                )
         # Employee hooks may update the linked User (for example, to assign
         # the employee role). Reassert the pending state after that linkage.
         if user_name and user_result == "pending_activation":
@@ -706,20 +1096,50 @@ def _sync_employees(settings, section, organization, dry_run):
                 "Employee", {EMPLOYEE_EXTERNAL_ID: manager_id}, "name"
             )
             if not employee_name or not manager_name:
-                counts["warnings"].add("Mapped manager or report Employee could not be resolved")
+                counts["warnings"].add(
+                    _("Mapped manager or report Employee could not be resolved")
+                )
+                _record_employee_issue(
+                    item_errors,
+                    values_by_employee_id.get(employee_id, {}),
+                    stage="Manager Link",
+                    field="reports_to",
+                    reason="The mapped manager could not be resolved to an Employee.",
+                    action="Review the manager employee code, then rerun synchronization.",
+                )
                 continue
             if employee_name == manager_name:
-                counts["warnings"].add("Self-referencing reports_to link was rejected")
+                counts["warnings"].add(_("Self-referencing reports_to link was rejected"))
+                _record_employee_issue(
+                    item_errors,
+                    values_by_employee_id.get(employee_id, {}),
+                    stage="Manager Link",
+                    field="reports_to",
+                    reason="An Employee cannot report to themself.",
+                    action="Correct the source manager link, then rerun synchronization.",
+                )
                 continue
             try:
                 doc = frappe.get_doc("Employee", employee_name)
                 if doc.reports_to != manager_name:
                     doc.reports_to = manager_name
                     doc.save(ignore_permissions=True)
+                    if employee_actions.get(employee_id) == "unchanged":
+                        counts["employees_unchanged"] -= 1
+                        counts["employees_updated"] += 1
+                        employee_actions[employee_id] = "updated"
             except Exception as exc:
                 counts["records_skipped"] += 1
                 counts["snapshot_safe"] = False
                 counts["warnings"].add(_safe_error(exc))
+                _record_employee_issue(
+                    item_errors,
+                    values_by_employee_id.get(employee_id, {}),
+                    stage="Manager Link",
+                    field="reports_to",
+                    reason="ERPNext rejected the manager relationship update.",
+                    action="Review the manager hierarchy, then rerun synchronization.",
+                )
 
     return counts, len(rows), snapshot_ids
 
@@ -738,12 +1158,15 @@ def _deactivate_missing(settings, records_read, snapshot_ids, counts, dry_run):
         or counts["records_skipped"]
     ):
         counts["warnings"].add(
-            "Bulk deactivation skipped: full Snapshot, valid rows and exact count were not approved"
+            _(
+                "Bulk deactivation skipped: full Snapshot, valid rows "
+                "and exact count were not approved"
+            )
         )
         return 0
     maximum = int(_setting(settings, "max_rows", 20000) or 20000)
     if records_read >= maximum:
-        counts["warnings"].add("Bulk deactivation skipped: report may be truncated")
+        counts["warnings"].add(_("Bulk deactivation skipped: report may be truncated"))
         return 0
 
     deactivated = 0
@@ -765,25 +1188,17 @@ def _deactivate_missing(settings, records_read, snapshot_ids, counts, dry_run):
 
 
 def _safe_error(exc):
-    message = str(exc) or _("Rahkaran synchronization failed.")
-    try:
-        settings = frappe.get_single("Rahkaran Settings")
-        for secret in (settings.get_password("password"), getattr(settings, "username", None)):
-            if secret:
-                message = message.replace(str(secret), "[redacted]")
-    except Exception:
-        pass
-    return re.sub(
-        r"(?i)(cookie|authorization|password|token)\s*[:=]\s*[^,\s;]+",
-        r"\1=[redacted]",
-        message,
-    )[:1000]
+    """Persist only the exception class, never untrusted error text or report values."""
+    error_type = type(exc).__name__
+    if not error_type.isidentifier():
+        error_type = "Error"
+    return _("Synchronization failed ({0}).").format(error_type[:80])
 
 
 def _save_log(log, **values):
     for fieldname, value in values.items():
         if log.meta.has_field(fieldname):
-            setattr(log, fieldname, value)
+            log.set(fieldname, value)
     log.save(ignore_permissions=True)
 
 
@@ -800,6 +1215,61 @@ def _update_settings(settings, status, message="", error="", sync_at=None, snaps
             settings.db_set(fieldname, value, update_modified=False)
 
 
+def _sync_outcome_status(dry_run, records_read, employee_counts, organization, warnings):
+    employees_processed = sum(
+        employee_counts.get(fieldname, 0)
+        for fieldname in ("employees_created", "employees_updated", "employees_unchanged")
+    )
+    if records_read and employees_processed * 2 < records_read:
+        return "Failed"
+
+    non_blocking_snapshot_warnings = {
+        _(
+            "Bulk deactivation skipped: full Snapshot, valid rows "
+            "and exact count were not approved"
+        ),
+        _("Bulk deactivation skipped: report may be truncated"),
+    }
+    actionable_warnings = set(warnings) - non_blocking_snapshot_warnings
+    has_issues = bool(
+        employee_counts.get("records_skipped")
+        or employee_counts.get("item_errors")
+        or organization.get("organization_skipped")
+        or actionable_warnings
+        or employee_counts.get("users_pending_activation")
+        or employee_counts.get("users_pending_employee")
+    )
+    if has_issues:
+        return "Partial Success"
+
+    changes = sum(
+        employee_counts.get(fieldname, 0)
+        for fieldname in (
+            "employees_created",
+            "employees_updated",
+            "users_created",
+            "users_updated",
+        )
+    ) + sum(
+        organization.get(fieldname, 0)
+        for fieldname in (
+            "departments_created",
+            "departments_updated",
+            "designations_created",
+            "designations_updated",
+            "organization_nodes_created",
+            "organization_nodes_updated",
+        )
+    )
+    link_changes = organization.get("employee_links", {})
+    changes += sum(
+        link_changes.get(fieldname, 0) for fieldname in ("linked", "cleared", "stale_cleared")
+    )
+    if not changes:
+        return "No Changes"
+    return "Dry Run" if dry_run else "Success"
+
+
 def _sync_organization(settings, dry_run):
     if not _setting(settings, "organization_report_path") or not _setting(
         settings, "organization_report_title"
@@ -814,15 +1284,120 @@ def _sync_organization(settings, dry_run):
             "ambiguous_employee_facts": set(),
             "department_ids": set(),
             "designation_ids": set(),
-            "warnings": ["Organization report path or section title is not configured"],
+            "item_errors": [],
+            "organization_conflicts": 0,
+            "organization_snapshot_complete": False,
+            "warnings": [_("Organization report path or section title is not configured")],
         }
     section = _read_section(settings, "organization")
-    mapping = _mapping(settings, "organization", ORGANIZATION_FIELDS, section["columns"])
-    return _upsert_organization(settings, section, mapping, dry_run)
+    rows = section["rows"]
+    maximum = int(_setting(settings, "max_rows", 20000) or 20000)
+    if not rows:
+        frappe.throw(_("The organization report contains no rows."))
+    if len(rows) >= maximum:
+        frappe.throw(_("The organization report reached its row limit and may be truncated."))
+    columns = {column.get("name") for column in section["columns"] if isinstance(column, dict)}
+    required = {"NodeKey", "ParentKey", "NodeType", "EmployeeCode"}
+    missing = required - columns
+    if missing:
+        frappe.throw(
+            _("Organization report is missing required columns: {0}.").format(
+                ", ".join(sorted(missing))
+            )
+        )
+    graph = build_organization_graph(rows)
+    snapshot_complete = _organization_snapshot_is_complete(settings, section, graph)
+    persistence = persist_organization_graph(
+        graph, dry_run=dry_run, complete_snapshot=snapshot_complete
+    )
+    item_errors = []
+    for parent_key in graph["missing_parents"]:
+        _record_employee_issue(
+            item_errors,
+            {},
+            source="Organization Report",
+            stage="Hierarchy Validation",
+            field="ParentKey",
+            source_value=parent_key,
+            reason="Organization node refers to a parent that is not in the report.",
+            action="Review the organization hierarchy and rerun synchronization.",
+        )
+
+    # EmploymentDate is the verified hire-date source. The join is deliberately
+    # limited to textual employeeCode ↔ EmployeeCode; names and other fields
+    # never participate in employee identity matching.
+    facts, ambiguous = {}, set()
+    for row in rows:
+        code = row.get("EmployeeCode")
+        if not isinstance(code, str) or not code.strip():
+            continue
+        code = code.strip()
+        fact = {}
+        value = row.get("EmploymentDate")
+        if value not in (None, ""):
+            fact["date_of_joining"] = value.strip() if isinstance(value, str) else value
+        if code not in facts:
+            facts[code] = fact
+            continue
+        for target, value in fact.items():
+            if facts[code].get(target) not in (None, "", value):
+                ambiguous.add(code)
+            else:
+                facts[code][target] = value
+
+    return {
+        "departments_created": 0,
+        "departments_updated": 0,
+        "designations_created": 0,
+        "designations_updated": 0,
+        "organization_skipped": 0,
+        "employee_facts": facts,
+        "ambiguous_employee_facts": ambiguous,
+        "department_ids": set(),
+        "designation_ids": set(),
+        "item_errors": item_errors,
+        "organization_conflicts": len(ambiguous),
+        "organization_snapshot_complete": snapshot_complete,
+        "organization_graph": graph,
+        "organization_nodes_read": graph["node_count"],
+        "organization_nodes_created": persistence["created"],
+        "organization_nodes_updated": persistence["updated"],
+        "organization_nodes_unchanged": persistence["unchanged"],
+        "organization_nodes_missing_parent": persistence["missing_parent_nodes"],
+        "organization_employee_stale_links_cleared": persistence[
+            "stale_employee_links_cleared"
+        ],
+        "warnings": [
+            _("Organization node has a missing parent link.")
+            for _parent in graph["missing_parents"]
+        ],
+    }
+
+
+def _organization_snapshot_is_complete(settings, section, graph):
+    """Require explicit attestation and a structurally complete, below-cap snapshot."""
+    rows = section.get("rows") if isinstance(section, dict) else None
+    maximum = int(_setting(settings, "max_rows", 20000) or 20000)
+    total_rows = section.get("total_rows") if isinstance(section, dict) else None
+    if total_rows is not None and total_rows != len(rows or []):
+        return False
+    if isinstance(section, dict) and any(
+        section.get(key) is True for key in ("truncated", "is_truncated")
+    ):
+        return False
+    return bool(
+        _setting(settings, "organization_full_snapshot_verified") in (1, "1", True)
+        and _setting(settings, "organization_report_status") == "Verified"
+        and isinstance(rows, list)
+        and 0 < len(rows) < maximum
+        and graph.get("node_count", 0) > 0
+        and not graph.get("missing_parents")
+    )
 
 
 def run_sync(dry_run=False, retry_of=None):
     """Run one manual or scheduled sync while preventing parallel executions."""
+    started_clock = time.monotonic()
     settings = frappe.get_single("Rahkaran Settings")
     lock = frappe.cache().lock("frappe_rahkaran:employee_sync", timeout=3600, blocking_timeout=0)
     if not lock.acquire(blocking=False):
@@ -840,6 +1415,36 @@ def run_sync(dry_run=False, retry_of=None):
             }
         ).insert(ignore_permissions=True)
 
+        reports_verified = all(
+            getattr(settings, fieldname, None) == "Verified"
+            for fieldname in ("employee_report_status", "organization_report_status")
+        )
+        schema_warnings = []
+        if not reports_verified:
+            message = _("Both report schemas must be verified before a real synchronization.")
+            if not dry_run:
+                _save_log(
+                    log,
+                    status="Failed",
+                    ended_at=now_datetime(),
+                    duration_ms=int((time.monotonic() - started_clock) * 1000),
+                    error_message=message,
+                )
+                _update_settings(settings, "Failed", error=message)
+                return {
+                    "ok": False,
+                    "status": "Failed",
+                    "dry_run": False,
+                    "log": log.name,
+                    "error": message,
+                }
+            schema_warnings.append(
+                _(
+                    "Report schemas are not verified; this Dry Run cannot "
+                    "approve live synchronization."
+                )
+            )
+
         try:
             organization = _sync_organization(settings, bool(dry_run))
         except Exception as exc:
@@ -855,13 +1460,39 @@ def run_sync(dry_run=False, retry_of=None):
                 "ambiguous_employee_facts": set(),
                 "department_ids": set(),
                 "designation_ids": set(),
-                "warnings": ["Organization report unavailable: " + _safe_error(exc)],
+                "item_errors": [
+                    {
+                        "source": _("Organization Report"),
+                        "stage": _("Report Validation"),
+                        "field": "report",
+                        "source_value": "",
+                        "employee_code": "",
+                        "employee_name": "",
+                        "safe_reason": _("Organization report failed structural validation."),
+                        "severity": "Error",
+                        "result": "Skipped",
+                        "action": _("Review the report structure, then rerun synchronization."),
+                    }
+                ],
+                "organization_conflicts": 1,
+                "organization_snapshot_complete": False,
+                "warnings": [
+                    _("Organization report unavailable: {0}").format(_safe_error(exc))
+                ],
             }
         try:
             employee_section = _read_section(settings, "employee")
             employee_counts, records_read, snapshot_ids = _sync_employees(
                 settings, employee_section, organization, bool(dry_run)
             )
+            employee_counts["organization_conflicts"] = int(
+                organization.get("organization_conflicts", 0)
+            )
+            if organization.get("organization_graph"):
+                organization["employee_links"] = link_organization_employees(
+                    organization["organization_graph"],
+                    dry_run=bool(dry_run),
+                )
         except Exception as exc:
             # Employee data is the required source; organization sync remains optional.
             raise exc
@@ -870,9 +1501,20 @@ def run_sync(dry_run=False, retry_of=None):
             settings, records_read, snapshot_ids, employee_counts, bool(dry_run)
         )
         ended = now_datetime()
-        warnings = sorted(set(employee_counts["warnings"]) | set(organization.get("warnings", [])))
+        warnings = sorted(
+            set(employee_counts["warnings"])
+            | set(organization.get("warnings", []))
+            | set(schema_warnings)
+        )
         created = employee_counts["employees_created"] + employee_counts["users_created"]
         updated = employee_counts["employees_updated"] + employee_counts["users_updated"]
+        organization_links = organization.get("employee_links", {})
+        organization_details = organization.get("item_errors", [])
+        all_item_errors = employee_counts.get("item_errors", []) + organization_details
+        duration_ms = int((time.monotonic() - started_clock) * 1000)
+        run_status = _sync_outcome_status(
+            bool(dry_run), records_read, employee_counts, organization, warnings
+        )
         message = _(
             "Read {0}; Employees created {1}, updated {2}; Users created {3}, updated {4}."
         ).format(
@@ -884,32 +1526,63 @@ def run_sync(dry_run=False, retry_of=None):
         )
         _save_log(
             log,
-            status="Success",
+            status=run_status,
             ended_at=ended,
+            duration_ms=duration_ms,
             records_read=records_read,
             records_created=created,
             records_updated=updated,
+            employees_created=employee_counts["employees_created"],
+            employees_updated=employee_counts["employees_updated"],
+            users_created=employee_counts["users_created"],
+            users_updated=employee_counts["users_updated"],
+            users_unchanged=employee_counts.get("users_unchanged", 0),
+            users_linked_existing=employee_counts.get("users_linked_existing", 0),
+            users_pending_activation=employee_counts.get("users_pending_activation", 0),
+            users_inactive=employee_counts.get("users_inactive", 0),
+            users_pending_employee=employee_counts.get("users_pending_employee", 0),
+            employees_deactivated=employee_counts["employees_deactivated"],
+            employees_missing_mobile=employee_counts.get("employees_missing_mobile", 0),
+            employees_missing_national_id=employee_counts.get("employees_missing_national_id", 0),
+            employees_missing_hire_date=employee_counts.get("employees_missing_hire_date", 0),
+            organization_conflicts=employee_counts.get("organization_conflicts", 0),
+            organization_nodes_read=organization.get("organization_nodes_read", 0),
+            organization_nodes_created=organization.get("organization_nodes_created", 0),
+            organization_nodes_updated=organization.get("organization_nodes_updated", 0),
+            organization_nodes_unchanged=organization.get("organization_nodes_unchanged", 0),
+            organization_nodes_missing_parent=organization.get(
+                "organization_nodes_missing_parent", 0
+            ),
+            organization_employee_links=organization_links.get("linked", 0),
+            organization_employee_unmatched=organization_links.get("unmatched", 0),
+            organization_employee_ambiguous=organization_links.get("ambiguous", 0),
+            organization_employee_stale_links_cleared=organization.get(
+                "organization_employee_stale_links_cleared", 0
+            ),
             records_skipped=employee_counts["records_skipped"]
             + organization["organization_skipped"],
             warning_message="\n".join(warnings),
+            item_errors=all_item_errors,
         )
         _update_settings(
             settings,
-            "Dry Run" if dry_run else "Success",
+            run_status,
             message,
             "\n".join(warnings),
             sync_at=None if dry_run else ended,
             snapshot_count=records_read if employee_counts["snapshot_safe"] else None,
         )
+        success = run_status in {"Success", "No Changes", "Dry Run"}
         return {
-            "ok": True,
+            "ok": success,
+            "status": run_status,
             "dry_run": bool(dry_run),
             "log": log.name,
             "records_read": records_read,
             **{
                 key: value
                 for key, value in employee_counts.items()
-                if key not in {"warnings", "snapshot_safe"}
+                if key not in {"warnings", "snapshot_safe", "item_errors"}
             },
             **{
                 key: value
@@ -921,9 +1594,22 @@ def run_sync(dry_run=False, retry_of=None):
                     "ambiguous_employee_facts",
                     "department_ids",
                     "designation_ids",
+                    "organization_graph",
+                    "item_errors",
+                    "employee_links",
                 }
             },
             "warnings": warnings,
+            **(
+                {}
+                if success
+                else {
+                    "error": _(
+                        "Synchronization completed with failures or partial results. "
+                        "Review Sync Log details."
+                    )
+                }
+            ),
         }
     except Exception as exc:
         message = _safe_error(exc)

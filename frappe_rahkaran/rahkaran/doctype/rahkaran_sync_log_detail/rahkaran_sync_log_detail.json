@@ -1,0 +1,27 @@
+{
+ "doctype": "DocType",
+ "name": "Rahkaran Sync Log Detail",
+ "module": "Rahkaran",
+ "autoname": "hash",
+ "document_type": "Document",
+ "istable": 1,
+ "editable_grid": 1,
+ "field_order": ["source", "stage", "field", "source_value", "employee_code", "employee_name", "safe_reason", "severity", "result", "action"],
+ "fields": [
+  {"fieldname": "source", "fieldtype": "Select", "label": "Source", "options": "Employee Report\nOrganization Report", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "stage", "fieldtype": "Data", "label": "Stage", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "field", "fieldtype": "Data", "label": "Field", "read_only": 1},
+  {"fieldname": "source_value", "fieldtype": "Data", "label": "Safe Source Value", "read_only": 1},
+  {"fieldname": "employee_code", "fieldtype": "Data", "label": "Employee Code", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "employee_name", "fieldtype": "Data", "label": "Employee Name", "read_only": 1},
+  {"fieldname": "safe_reason", "fieldtype": "Small Text", "label": "Safe Reason", "read_only": 1},
+  {"fieldname": "severity", "fieldtype": "Select", "label": "Severity", "options": "Warning\nError", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "result", "fieldtype": "Select", "label": "Result", "options": "Skipped\nPartial", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "action", "fieldtype": "Small Text", "label": "Recommended Action", "read_only": 1}
+ ],
+ "permissions": [],
+ "actions": [],
+ "allow_rename": 0,
+ "engine": "InnoDB",
+ "track_changes": 0
+}

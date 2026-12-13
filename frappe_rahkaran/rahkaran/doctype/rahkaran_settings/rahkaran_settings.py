@@ -90,9 +90,11 @@ def _cron_for(settings):
 			"Friday": 5,
 			"Saturday": 6,
 		}
-		return f"0 0 * * {weekdays.get(settings.weekly_day, 0)}"
+		hours, minutes = str(settings.daily_time or "00:00:00").split(":")[:2]
+		return f"{int(minutes)} {int(hours)} * * {weekdays.get(settings.weekly_day, 0)}"
 	if settings.schedule_type == "Monthly":
-		return f"0 0 {int(settings.monthly_day or 1)} * *"
+		hours, minutes = str(settings.daily_time or "00:00:00").split(":")[:2]
+		return f"{int(minutes)} {int(hours)} {int(settings.monthly_day or 1)} * *"
 	value = int(settings.interval_value or 1)
 	if settings.interval_unit == "Minutes":
 		return f"*/{value} * * * *"
@@ -108,19 +110,40 @@ def reconcile_schedule(settings=None):
 	settings = settings or frappe.get_single("Rahkaran Settings")
 	if not frappe.db.exists("DocType", "Scheduled Job Type"):
 		return
-	job_name = frappe.db.get_value("Scheduled Job Type", {"method": SCHEDULE_JOB_METHOD}, "name")
-	job = (
-		frappe.get_doc("Scheduled Job Type", job_name)
-		if job_name
-		else frappe.get_doc({"doctype": "Scheduled Job Type", "method": SCHEDULE_JOB_METHOD})
+	lock = frappe.cache().lock(
+		f"frappe_rahkaran:schedule:{frappe.local.site}", timeout=60, blocking_timeout=15
 	)
-	job.frequency = "Cron"
-	job.cron_format = _cron_for(settings)
-	job.stopped = int(not (settings.enabled and settings.sync_enabled))
-	if job.is_new():
-		job.insert(ignore_permissions=True)
-	else:
-		job.save(ignore_permissions=True)
+	if not lock.acquire(blocking=True):
+		frappe.throw(_("Could not acquire the schedule update lock."))
+	try:
+		job_names = frappe.get_all(
+			"Scheduled Job Type",
+			filters={"method": SCHEDULE_JOB_METHOD},
+			pluck="name",
+			order_by="creation asc, name asc",
+		)
+		job_name = job_names[0] if job_names else None
+		job = (
+			frappe.get_doc("Scheduled Job Type", job_name)
+			if job_name
+			else frappe.get_doc({"doctype": "Scheduled Job Type", "method": SCHEDULE_JOB_METHOD})
+		)
+		job.frequency = "Cron"
+		job.cron_format = _cron_for(settings)
+		job.stopped = int(not (settings.enabled and settings.sync_enabled))
+		if job.is_new():
+			job.insert(ignore_permissions=True)
+		else:
+			job.save(ignore_permissions=True)
+		for duplicate_name in job_names[1:]:
+			frappe.db.set_value(
+				"Scheduled Job Type", duplicate_name, "stopped", 1, update_modified=False
+			)
+	finally:
+		try:
+			lock.release()
+		except Exception:
+			frappe.logger("frappe_rahkaran").warning("Could not release the schedule update lock")
 
 
 class RahkaranSettings(Document):
@@ -194,6 +217,24 @@ class RahkaranSettings(Document):
 			frappe.throw(_("The configured synchronization schedule is invalid."))
 
 	def on_update(self):
+		previous = self.get_doc_before_save()
+		if previous:
+			for report_type in ("employee", "organization"):
+				fields = (
+					f"{report_type}_report_path",
+					f"{report_type}_report_title",
+					f"{report_type}_field_mapping",
+				)
+				if any(previous.get(fieldname) != self.get(fieldname) for fieldname in fields):
+					status_field = f"{report_type}_report_status"
+					validated_field = f"{report_type}_report_validated_at"
+					if self.meta.has_field(status_field):
+						self.db_set(
+							{status_field: "Not Checked", validated_field: None},
+						update_modified=False,
+					)
+						self.set(status_field, "Not Checked")
+						self.set(validated_field, None)
 		# Saved credentials invalidate all cached worker sessions.
 		from frappe_rahkaran.auth.session_manager import invalidate
 

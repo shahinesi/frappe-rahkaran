@@ -1,6 +1,8 @@
+import json
+
 import frappe
 from frappe import _
-from frappe.utils import cint
+from frappe.utils import cint, now_datetime
 
 from frappe_rahkaran.auth.session_manager import get_session, invalidate
 from frappe_rahkaran.client.exceptions import AuthenticationError, ConnectionError, RahkaranError
@@ -133,10 +135,85 @@ def test_report(report_type):
 		frappe.throw(_("Configure a report path before testing it."))
 	try:
 		sections = inspect_report(paths[report_type])
-		return {"ok": True, "report_type": report_type, "sections": sections}
+		title_field = f"{report_type}_report_title"
+		status_field = f"{report_type}_report_status"
+		validated_field = f"{report_type}_report_validated_at"
+		contracts = {
+			"employee": {
+				"id", "employeeCode", "partyId", "fullName", "nationalId", "mobile",
+				"employeeStatus", "employeeStatusTitle", "statuteId", "statuteNumber",
+				"statuteStatus", "statuteStatusTitle", "applyDate", "expiryDate", "confirmDate",
+				"employmentTypeId", "employmentTypeTitle", "departmentId", "departmentTitle",
+				"jobId", "jobTitle", "postId", "postTitle",
+			},
+			"organization": {
+				"NodeKey", "ParentKey", "NodeType", "NodeTitle", "DepartmentCode",
+				"DepartmentTitle", "PostCode", "PostTitle", "EmployeeCode", "EmployeeName",
+				"PostGrade", "JobTitle", "JobClassTitle", "JobRank", "JobGroupTitle",
+				"JobGroupCode", "Mobile", "EmploymentDate", "CostCenterTitle",
+			},
+		}[report_type]
+		core_headers = {
+			"employee": {"id", "employeeCode", "fullName", "nationalId", "employeeStatusTitle"},
+			"organization": {"NodeKey", "ParentKey", "NodeType", "EmployeeCode", "EmploymentDate"},
+		}[report_type]
+		candidates = [
+			section
+			for section in sections
+			if core_headers <= {column["name"] for column in section["columns"]}
+		]
+		configured_title = (settings.get(title_field) or "").strip()
+		matching = [section for section in candidates if section["title"] == configured_title]
+		selected = candidates[0] if len(candidates) == 1 else (
+			matching[0] if len(matching) == 1 else None
+		)
+		if selected:
+			available = {column["name"] for column in selected["columns"]}
+			missing_columns = sorted(contracts - available)
+			mapping_field = f"{report_type}_field_mapping"
+			required_targets = {
+				"employee": {"employee_id", "full_name"},
+				"organization": {"employee_number", "date_of_joining"},
+			}[report_type]
+			try:
+				mapping = json.loads(settings.get(mapping_field) or "{}")
+				mapping_valid = (
+					isinstance(mapping, dict)
+					and required_targets <= set(mapping)
+					and set(mapping.values()) <= available
+				)
+			except (TypeError, ValueError):
+				mapping_valid = False
+			validation_status = (
+				"Incomplete" if not mapping_valid else "Changed" if missing_columns else "Verified"
+			)
+			settings.db_set(
+				{
+					title_field: selected["title"],
+					status_field: validation_status,
+					validated_field: now_datetime(),
+				},
+				update_modified=False,
+			)
+			settings.set(title_field, selected["title"])
+			settings.set(status_field, validation_status)
+		elif len(candidates) > 1:
+			settings.db_set(status_field, "Incomplete", update_modified=False)
+		elif sections and not candidates:
+			settings.db_set(status_field, "Changed", update_modified=False)
+		else:
+			settings.db_set(status_field, "Incomplete", update_modified=False)
+		return {
+			"ok": True,
+			"report_type": report_type,
+			"sections": sections,
+			"missing_columns": missing_columns if selected else [],
+		}
 	except Exception as exc:
 		message = _safe_error(exc, settings)
-		settings.db_set("last_error", message, update_modified=False)
+		settings.db_set(
+			{"last_error": message, f"{report_type}_report_status": "Failed"}, update_modified=False
+		)
 		return {"ok": False, "report_type": report_type, "error": message}
 
 

@@ -1,9 +1,37 @@
+import json
+
 import frappe
 
 from frappe_rahkaran.organization import (
 	ensure_employee_issue_role,
 	sync_existing_employee_issue_roles,
 )
+
+EMPLOYEE_REPORT_DEFAULTS = {
+	"employee_id": "id",
+	"employee_number": "employeeCode",
+	"national_id": "nationalId",
+	"full_name": "fullName",
+	"mobile_no": "mobile",
+	"employee_status": "employeeStatusTitle",
+}
+ORGANIZATION_REPORT_DEFAULTS = {
+	"employee_number": "EmployeeCode",
+	"date_of_joining": "EmploymentDate",
+}
+LEGACY_EMPLOYEE_MAPPINGS = [
+	{
+		"employee_id": "employeeCode",
+		"employee_number": "employeeCode",
+		"national_id": "nationalId",
+		"full_name": "fullName",
+		"mobile_no": "mobile",
+		"employee_status": "employeeStatusTitle",
+	}
+]
+LEGACY_ORGANIZATION_MAPPINGS = [
+	{"employee_id": "EmployeeCode", "date_of_joining": "EmploymentDate"}
+]
 
 
 def ensure_settings_singleton():
@@ -14,10 +42,63 @@ def ensure_settings_singleton():
 		frappe.get_doc({"doctype": "Rahkaran Settings"}).insert(ignore_permissions=True)
 
 
+def ensure_office_profile_defaults():
+	"""Fill verified Rahkaran profile defaults without overwriting custom settings or secrets."""
+	if not frappe.db.exists("DocType", "Rahkaran Settings"):
+		return
+	settings = frappe.get_single("Rahkaran Settings")
+	values = {}
+	defaults = {
+		"base_url": "https://ircarpet-r.abramad.cloud",
+		"employee_report_path": "/DataSources/007_ActiveEmployeeList",
+		"employee_report_title": "ActiveEmployees",
+		"organization_report_path": "/DataSources/008_organizational_structure_tree",
+		"organization_report_title": "OrganizationalPostJobs",
+		"email_domain": "ircarpet-r.com",
+		"active_status_values": '["فعال"]',
+		"session_ttl_minutes": 30,
+		"schedule_type": "Daily",
+		"daily_time": "00:00:00",
+	}
+	for fieldname, value in defaults.items():
+		if not settings.get(fieldname):
+			values[fieldname] = value
+	if not settings.get("default_company") and frappe.db.exists("Company", "شهرفرش"):
+		values["default_company"] = "شهرفرش"
+
+	def _mapping(fieldname, default, legacy):
+		current = settings.get(fieldname)
+		try:
+			parsed = json.loads(current or "{}")
+		except (TypeError, ValueError):
+			return
+		if not parsed or any(parsed == old for old in legacy):
+			values[fieldname] = json.dumps(default, ensure_ascii=False, separators=(",", ":"))
+
+	_mapping("employee_field_mapping", EMPLOYEE_REPORT_DEFAULTS, LEGACY_EMPLOYEE_MAPPINGS)
+	_mapping(
+		"organization_field_mapping", ORGANIZATION_REPORT_DEFAULTS, LEGACY_ORGANIZATION_MAPPINGS
+	)
+	for report_type in ("employee", "organization"):
+		if any(
+			fieldname in values
+			for fieldname in (
+				f"{report_type}_report_path",
+				f"{report_type}_report_title",
+				f"{report_type}_field_mapping",
+			)
+		):
+			values[f"{report_type}_report_status"] = "Not Checked"
+			values[f"{report_type}_report_validated_at"] = None
+	if values:
+		settings.db_set(values, update_modified=False)
+
+
 def after_install():
 	"""Create app-owned role permissions and the single settings record."""
 	ensure_employee_issue_role()
 	ensure_settings_singleton()
+	ensure_office_profile_defaults()
 	sync_existing_employee_issue_roles()
 
 
@@ -28,3 +109,4 @@ def after_migrate():
 		sync_existing_employee_issue_roles()
 	if frappe.db.exists("DocType", "Rahkaran Settings"):
 		ensure_settings_singleton()
+		ensure_office_profile_defaults()

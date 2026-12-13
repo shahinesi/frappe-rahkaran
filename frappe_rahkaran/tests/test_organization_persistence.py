@@ -1,0 +1,203 @@
+"""Frappe integration tests for organization tree persistence."""
+
+import json
+from uuid import uuid4
+
+import frappe
+from frappe.tests.utils import FrappeTestCase
+
+from frappe_rahkaran.sync.organization import build_organization_graph
+from frappe_rahkaran.sync.organization_persistence import (
+    DOCTYPE,
+    link_organization_employees,
+    persist_organization_graph,
+)
+
+
+class TestOrganizationPersistence(FrappeTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.company = frappe.get_all("Company", pluck="name", limit=1)[0]
+        cls.gender = (
+            "Male"
+            if frappe.db.exists("Gender", "Male")
+            else frappe.get_all("Gender", pluck="name", limit=1)[0]
+        )
+
+    def setUp(self):
+        super().setUp()
+        self.token = uuid4().hex
+
+    def _graph(self):
+        return build_organization_graph(
+            [
+                {
+                    "NodeKey": f"unit-{self.token}",
+                    "ParentKey": "",
+                    "NodeType": "raw-unit",
+                    "NodeTitle": "واحد",
+                },
+                {
+                    "NodeKey": f"post-{self.token}",
+                    "ParentKey": f"unit-{self.token}",
+                    "NodeType": "raw-post",
+                    "NodeTitle": "پست",
+                },
+                {
+                    "NodeKey": f"occupant-a-{self.token}",
+                    "ParentKey": f"post-{self.token}",
+                    "NodeType": "raw-occupant",
+                    "EmployeeCode": f"code-{self.token}",
+                },
+                {
+                    "NodeKey": f"occupant-b-{self.token}",
+                    "ParentKey": f"post-{self.token}",
+                    "NodeType": "raw-occupant",
+                    "EmployeeCode": f"code2-{self.token}",
+                },
+                {
+                    "NodeKey": f"vacant-post-{self.token}",
+                    "ParentKey": f"unit-{self.token}",
+                    "NodeType": "raw-post",
+                },
+            ]
+        )
+
+    def test_dry_run_is_read_only_and_real_sync_is_idempotent(self):
+        graph = self._graph()
+        planned = persist_organization_graph(graph, dry_run=True)
+        self.assertEqual(planned["created"], 5)
+        self.assertFalse(frappe.db.exists(DOCTYPE, f"unit-{self.token}"))
+
+        first = persist_organization_graph(graph)
+        second = persist_organization_graph(graph)
+        self.assertEqual(first["created"], 5)
+        self.assertEqual(second["created"], 0)
+        self.assertEqual(second["unchanged"], 5)
+        self.assertEqual(frappe.db.count(DOCTYPE, {"node_key": ["like", f"%{self.token}"]}), 5)
+        post = frappe.get_doc(DOCTYPE, f"post-{self.token}")
+        self.assertEqual(post.node_type, "raw-post")
+        self.assertTrue(post.is_group)
+        self.assertEqual(
+            post.lft + 1, frappe.db.get_value(DOCTYPE, f"occupant-a-{self.token}", "lft")
+        )
+        vacant = frappe.get_doc(DOCTYPE, f"vacant-post-{self.token}")
+        self.assertEqual(vacant.employee_code, None)
+        self.assertFalse(vacant.is_group)
+        self.assertEqual(json.loads(vacant.source_data)["NodeKey"], vacant.node_key)
+
+    def test_missing_parent_reference_is_preserved_as_unlinked_root(self):
+        graph = build_organization_graph(
+            [
+                {
+                    "NodeKey": f"orphan-{self.token}",
+                    "ParentKey": f"absent-{self.token}",
+                    "NodeType": "raw-unknown",
+                }
+            ]
+        )
+        result = persist_organization_graph(graph)
+        doc = frappe.get_doc(DOCTYPE, f"orphan-{self.token}")
+        self.assertEqual(result["missing_parent_nodes"], 1)
+        self.assertEqual(doc.parent_key, f"absent-{self.token}")
+        self.assertFalse(doc.parent_node)
+        self.assertEqual(doc.node_type, "raw-unknown")
+
+    def test_employee_occupant_link_uses_exact_textual_employee_number(self):
+        code = f"EMP-{self.token}"
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Synthetic",
+                "employee_number": code,
+                "company": self.company,
+                "gender": self.gender,
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+            }
+        ).insert(ignore_permissions=True)
+        graph = build_organization_graph(
+            [
+                {
+                    "NodeKey": f"occupant-{self.token}",
+                    "ParentKey": "",
+                    "NodeType": "raw-occupant",
+                    "EmployeeCode": code,
+                }
+            ]
+        )
+        persist_organization_graph(graph)
+        result = link_organization_employees(graph)
+        self.assertEqual(result["linked"], 1)
+        node_name = f"occupant-{self.token}"
+        self.assertEqual(frappe.db.get_value(DOCTYPE, node_name, "employee"), employee.name)
+
+        vacated = build_organization_graph(
+            [
+                {
+                    "NodeKey": node_name,
+                    "ParentKey": "",
+                    "NodeType": "raw-occupant",
+                    "EmployeeCode": "",
+                }
+            ]
+        )
+        persist_organization_graph(vacated)
+        cleared = link_organization_employees(vacated)
+        self.assertEqual(cleared["cleared"], 1)
+        self.assertFalse(frappe.db.get_value(DOCTYPE, node_name, "employee"))
+
+    def test_absent_occupant_link_is_preserved_unless_complete_snapshot_is_attested(self):
+        code = f"EMP-STALE-{self.token}"
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Synthetic",
+                "employee_number": code,
+                "company": self.company,
+                "gender": self.gender,
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+            }
+        ).insert(ignore_permissions=True)
+        occupant_name = f"stale-occupant-{self.token}"
+        old_snapshot = build_organization_graph(
+            [
+                {
+                    "NodeKey": occupant_name,
+                    "ParentKey": "",
+                    "NodeType": "raw-occupant",
+                    "EmployeeCode": code,
+                }
+            ]
+        )
+        persist_organization_graph(old_snapshot)
+        self.assertEqual(link_organization_employees(old_snapshot)["linked"], 1)
+        self.assertEqual(
+            frappe.db.get_value(DOCTYPE, occupant_name, "employee"), employee.name
+        )
+
+        current_snapshot = build_organization_graph(
+            [{"NodeKey": f"unit-{self.token}", "ParentKey": "", "NodeType": "raw-unit"}]
+        )
+        persist_organization_graph(current_snapshot)
+        self.assertEqual(link_organization_employees(current_snapshot)["linked"], 0)
+        self.assertEqual(
+            frappe.db.get_value(DOCTYPE, occupant_name, "employee"), employee.name
+        )
+
+        dry_run = persist_organization_graph(
+            current_snapshot, dry_run=True, complete_snapshot=True
+        )
+        self.assertEqual(dry_run["stale_employee_links_cleared"], 1)
+        self.assertEqual(
+            frappe.db.get_value(DOCTYPE, occupant_name, "employee"), employee.name
+        )
+
+        complete_result = persist_organization_graph(current_snapshot, complete_snapshot=True)
+        self.assertEqual(complete_result["stale_employee_links_cleared"], 1)
+        self.assertFalse(frappe.db.get_value(DOCTYPE, occupant_name, "employee"))
+        self.assertTrue(frappe.db.exists(DOCTYPE, occupant_name))
