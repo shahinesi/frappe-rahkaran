@@ -1,4 +1,5 @@
 import math
+from collections import Counter
 
 import frappe
 from frappe import _
@@ -77,12 +78,36 @@ def read_report(path):
 
 
 def inspect_report(path):
-	"""Return only section titles, exact headers and row counts; never return report values."""
-	return [
-		{
+	"""Return safe report metadata and categorical NodeType counts, never report rows."""
+	result = []
+	for section in read_report(path):
+		item = {
 			"title": section["title"],
 			"columns": section["columns"],
 			"total_rows": len(section["rows"]),
 		}
-		for section in read_report(path)
-	]
+		if "NodeType" in {column["name"] for column in section["columns"]}:
+			counts = Counter()
+			for row in section["rows"]:
+				value = row.get("NodeType")
+				if value is None or value == "":
+					key = None
+				elif isinstance(value, (str, int, float, bool)):
+					key = str(value).strip() or None
+					# NodeType is a categorical field. Bound output size and suppress
+					# values that resemble personal identifiers or contact details.
+					if key is not None and (
+						len(key) > 64
+						or "@" in key
+						or sum(character.isdigit() for character in key) >= 8
+					):
+						key = "__redacted__"
+				else:
+					key = "__invalid__"
+				counts[key] += 1
+			item["node_type_counts"] = [
+				{"value": value, "count": count}
+				for value, count in sorted(counts.items(), key=lambda pair: pair[0] or "")
+			]
+		result.append(item)
+	return result

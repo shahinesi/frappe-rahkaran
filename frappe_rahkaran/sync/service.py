@@ -932,9 +932,7 @@ def _sync_employees(settings, section, organization, dry_run):
                     if safe_warning:
                         counts["warnings"].add(safe_warning)
             else:
-                counts["warnings"].add(
-                    _record_user_issue(item_errors, values, "no_national_id")
-                )
+                counts["warnings"].add(_record_user_issue(item_errors, values, "no_national_id"))
             if not existing_name:
                 counts["employees_created"] += 1
             elif employee_changed:
@@ -1015,9 +1013,7 @@ def _sync_employees(settings, section, organization, dry_run):
                 counts["warnings"].add(_safe_error(exc))
                 user_result = "user_sync_failed"
         else:
-            counts["warnings"].add(
-                _record_user_issue(item_errors, values, "no_national_id")
-            )
+            counts["warnings"].add(_record_user_issue(item_errors, values, "no_national_id"))
 
         if user_result in ("created_pending_password_setup", "created"):
             counts["users_created"] += 1
@@ -1096,9 +1092,7 @@ def _sync_employees(settings, section, organization, dry_run):
                 "Employee", {EMPLOYEE_EXTERNAL_ID: manager_id}, "name"
             )
             if not employee_name or not manager_name:
-                counts["warnings"].add(
-                    _("Mapped manager or report Employee could not be resolved")
-                )
+                counts["warnings"].add(_("Mapped manager or report Employee could not be resolved"))
                 _record_employee_issue(
                     item_errors,
                     values_by_employee_id.get(employee_id, {}),
@@ -1224,10 +1218,7 @@ def _sync_outcome_status(dry_run, records_read, employee_counts, organization, w
         return "Failed"
 
     non_blocking_snapshot_warnings = {
-        _(
-            "Bulk deactivation skipped: full Snapshot, valid rows "
-            "and exact count were not approved"
-        ),
+        _("Bulk deactivation skipped: full Snapshot, valid rows and exact count were not approved"),
         _("Bulk deactivation skipped: report may be truncated"),
     }
     actionable_warnings = set(warnings) - non_blocking_snapshot_warnings
@@ -1305,6 +1296,17 @@ def _sync_organization(settings, dry_run):
                 ", ".join(sorted(missing))
             )
         )
+    organization_mapping = _mapping(
+        settings,
+        "organization",
+        ORGANIZATION_FIELDS,
+        section["columns"],
+        required=("employee_number",),
+    )
+    # This is the only verified cross-report identity pair. Never let a UI
+    # mapping silently change the join to a name, mobile, or similarly named ID.
+    if organization_mapping.get("employee_number") != "EmployeeCode":
+        frappe.throw(_("Organization employee_number must map to the EmployeeCode source column."))
     graph = build_organization_graph(rows)
     snapshot_complete = _organization_snapshot_is_complete(settings, section, graph)
     persistence = persist_organization_graph(
@@ -1323,17 +1325,17 @@ def _sync_organization(settings, dry_run):
             action="Review the organization hierarchy and rerun synchronization.",
         )
 
-    # EmploymentDate is the verified hire-date source. The join is deliberately
-    # limited to textual employeeCode ↔ EmployeeCode; names and other fields
-    # never participate in employee identity matching.
+    # The hire-date source is selected by the configured mapping. The identity
+    # join remains fixed to employeeCode ↔ EmployeeCode regardless of mapping.
     facts, ambiguous = {}, set()
     for row in rows:
-        code = row.get("EmployeeCode")
+        values = _mapped(row, organization_mapping)
+        code = values.get("employee_number")
         if not isinstance(code, str) or not code.strip():
             continue
         code = code.strip()
         fact = {}
-        value = row.get("EmploymentDate")
+        value = values.get("date_of_joining")
         if value not in (None, ""):
             fact["date_of_joining"] = value.strip() if isinstance(value, str) else value
         if code not in facts:
@@ -1364,9 +1366,7 @@ def _sync_organization(settings, dry_run):
         "organization_nodes_updated": persistence["updated"],
         "organization_nodes_unchanged": persistence["unchanged"],
         "organization_nodes_missing_parent": persistence["missing_parent_nodes"],
-        "organization_employee_stale_links_cleared": persistence[
-            "stale_employee_links_cleared"
-        ],
+        "organization_employee_stale_links_cleared": persistence["stale_employee_links_cleared"],
         "warnings": [
             _("Organization node has a missing parent link.")
             for _parent in graph["missing_parents"]
@@ -1476,9 +1476,7 @@ def run_sync(dry_run=False, retry_of=None):
                 ],
                 "organization_conflicts": 1,
                 "organization_snapshot_complete": False,
-                "warnings": [
-                    _("Organization report unavailable: {0}").format(_safe_error(exc))
-                ],
+                "warnings": [_("Organization report unavailable: {0}").format(_safe_error(exc))],
             }
         try:
             employee_section = _read_section(settings, "employee")

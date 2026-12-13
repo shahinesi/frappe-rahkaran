@@ -9,6 +9,7 @@ from frappe_rahkaran.sync.service import (
     _deactivate_missing,
     _organization_snapshot_is_complete,
     _sync_employees,
+    _sync_organization,
     _sync_outcome_status,
     run_sync,
 )
@@ -119,12 +120,8 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         }
         with (
             patch("frappe_rahkaran.sync.service.frappe.cache") as cache,
-            patch(
-                "frappe_rahkaran.sync.service.frappe.get_single", return_value=self.settings
-            ),
-            patch(
-                "frappe_rahkaran.sync.service._sync_organization", return_value=organization
-            ),
+            patch("frappe_rahkaran.sync.service.frappe.get_single", return_value=self.settings),
+            patch("frappe_rahkaran.sync.service._sync_organization", return_value=organization),
             patch("frappe_rahkaran.sync.service._read_section", return_value=self.section),
             patch(
                 "frappe_rahkaran.sync.service._sync_employees",
@@ -151,9 +148,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertEqual(log.users_updated, 4)
         self.assertEqual(len(log.item_errors), 0)
         self.assertFalse(frappe.has_permission("Rahkaran Sync Log", "read", user="Guest"))
-        self.assertFalse(
-            frappe.has_permission("Rahkaran Sync Log Detail", "read", user="Guest")
-        )
+        self.assertFalse(frappe.has_permission("Rahkaran Sync Log Detail", "read", user="Guest"))
 
     def test_run_sync_marks_all_rejected_employee_rows_failed(self):
         counts = {
@@ -504,8 +499,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         }
         organization = {"organization_skipped": 0}
         warning = (
-            "Bulk deactivation skipped: full Snapshot, valid rows "
-            "and exact count were not approved"
+            "Bulk deactivation skipped: full Snapshot, valid rows and exact count were not approved"
         )
         self.assertEqual(
             _sync_outcome_status(False, 2, employee_counts, organization, [warning]),
@@ -517,3 +511,77 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             ),
             "Partial Success",
         )
+
+    def test_organization_facts_use_configured_date_mapping_and_fixed_employee_code_join(self):
+        self.settings.organization_report_path = "/reports/org"
+        self.settings.organization_report_title = "Org"
+        self.settings.organization_report_status = "Verified"
+        self.settings.organization_field_mapping = json.dumps(
+            {"employee_number": "EmployeeCode", "date_of_joining": "HireDate"}
+        )
+        section = {
+            "title": "Org",
+            "columns": [
+                {"name": name, "label": name}
+                for name in ("NodeKey", "ParentKey", "NodeType", "EmployeeCode", "HireDate")
+            ],
+            "rows": [
+                {
+                    "NodeKey": "unit",
+                    "ParentKey": "",
+                    "NodeType": "unit",
+                    "EmployeeCode": "00123",
+                    "HireDate": "1394/06/31",
+                }
+            ],
+        }
+        persistence = {
+            "created": 0,
+            "updated": 0,
+            "unchanged": 1,
+            "missing_parent_nodes": 0,
+            "stale_employee_links_cleared": 0,
+        }
+        with (
+            patch("frappe_rahkaran.sync.service.read_report", return_value=[section]),
+            patch(
+                "frappe_rahkaran.sync.service.persist_organization_graph",
+                return_value=persistence,
+            ),
+        ):
+            result = _sync_organization(self.settings, dry_run=True)
+        self.assertEqual(result["employee_facts"]["00123"]["date_of_joining"], "1394/06/31")
+
+    def test_organization_mapping_cannot_change_employee_identity_join(self):
+        self.settings.organization_report_path = "/reports/org"
+        self.settings.organization_report_title = "Org"
+        self.settings.organization_field_mapping = json.dumps(
+            {"employee_number": "EmployeeName", "date_of_joining": "EmploymentDate"}
+        )
+        section = {
+            "title": "Org",
+            "columns": [
+                {"name": name, "label": name}
+                for name in (
+                    "NodeKey",
+                    "ParentKey",
+                    "NodeType",
+                    "EmployeeCode",
+                    "EmployeeName",
+                    "EmploymentDate",
+                )
+            ],
+            "rows": [
+                {
+                    "NodeKey": "unit",
+                    "ParentKey": "",
+                    "NodeType": "unit",
+                    "EmployeeCode": "00123",
+                    "EmployeeName": "Test",
+                    "EmploymentDate": "1394/06/31",
+                }
+            ],
+        }
+        with patch("frappe_rahkaran.sync.service.read_report", return_value=[section]):
+            with self.assertRaises(frappe.ValidationError):
+                _sync_organization(self.settings, dry_run=True)

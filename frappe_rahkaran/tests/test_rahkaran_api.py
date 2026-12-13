@@ -180,3 +180,34 @@ class TestRahkaranAPI(FrappeTestCase):
 		with self.assertRaises(ResponseError):
 			http_client._read_bounded(streamed, 5)
 
+	@patch("frappe_rahkaran.reporting.report_client.read_report")
+	def test_inspection_returns_only_aggregated_node_types(self, read_report):
+		read_report.return_value = [
+			{
+				"title": "Organization",
+				"columns": [
+					{"name": "NodeType", "label": "Node Type"},
+					{"name": "EmployeeName", "label": "Employee Name"},
+				],
+				"rows": [
+					{"NodeType": "UNIT", "EmployeeName": "Private Person"},
+					{"NodeType": "UNIT", "EmployeeName": "Another Person"},
+					{"NodeType": "POST", "EmployeeName": "Private Person"},
+					{"NodeType": None, "EmployeeName": "Private Person"},
+				],
+			}
+		]
+
+		result = report_client.inspect_report("/DataSources/organization")
+
+		self.assertEqual(
+			result[0]["node_type_counts"],
+			[
+				{"value": None, "count": 1},
+				{"value": "POST", "count": 1},
+				{"value": "UNIT", "count": 2},
+			],
+		)
+		self.assertNotIn("rows", result[0])
+		self.assertNotIn("Private Person", repr(result))
+

@@ -50,7 +50,9 @@ function call_action(frm, method, freeze_message) {
 			frappe.msgprint({
 				title: result.ok ? __("Operation Succeeded") : __("Operation Failed"),
 				indicator: result.ok ? "green" : "red",
-				message: result.ok ? __("The operation completed successfully.") : result.error,
+				message: result.ok
+					? __("The operation completed successfully.")
+					: safe_message(result.error),
 			});
 			frm.reload_doc();
 		},
@@ -98,7 +100,17 @@ function show_report_result(frm, report_type, ok, error, sections = [], missing_
 	const details = sections.map((section) => {
 		const columns = (section.columns || []).map((column) => column.name).join(", ");
 		const compatibility = is_schema_compatible(report_type, section) ? __("Schema Compatible") : __("Schema Mismatch");
-		return `<li><strong>${escape_text(section.title)}</strong> — ${escape_text(__("{0} rows", [section.total_rows]))}<br>${escape_text(columns)}<br>${escape_text(compatibility)}</li>`;
+		const node_types = report_type === "organization" && Array.isArray(section.node_type_counts)
+			? `<br>${escape_text(__("Node types"))}: <ul>${section.node_type_counts.map((item) => {
+				const label = item.value === null
+					? __("Empty")
+					: item.value === "__redacted__" || item.value === "__invalid__"
+						? __("Sensitive or invalid value")
+						: item.value;
+				return `<li>${escape_text(label)}: ${escape_text(__("{0} rows", [item.count]))}</li>`;
+			}).join("")}</ul>`
+			: "";
+		return `<li><strong>${escape_text(section.title)}</strong> — ${escape_text(__("{0} rows", [section.total_rows]))}<br>${escape_text(columns)}<br>${escape_text(compatibility)}${node_types}</li>`;
 	}).join("");
 	const error_block = error ? `<p>${escape_text(error)}</p>` : "";
 	const missing_block = missing_columns.length
@@ -114,6 +126,12 @@ function show_report_result(frm, report_type, ok, error, sections = [], missing_
 
 function escape_text(value) {
 	return frappe.utils.escape_html(value == null ? "" : String(value)).replace(/\r?\n/g, "<br>");
+}
+
+function safe_message(value) {
+	const source = value == null ? "" : String(value);
+	const plain = new DOMParser().parseFromString(source, "text/html").body.textContent || "";
+	return escape_text(plain);
 }
 
 function choose_report_section(frm, report_type, sections) {
@@ -175,7 +193,7 @@ function run_sync(frm, dry_run) {
 				indicator: result.ok ? "green" : "red",
 				message: result.ok
 					? __("Read {0}; Employees created {1}, updated {2}; Users created {3}, updated {4}.", [result.records_read, result.employees_created, result.employees_updated, result.users_created, result.users_updated])
-					: result.error,
+					: safe_message(result.error),
 			});
 			frm.reload_doc();
 		},
