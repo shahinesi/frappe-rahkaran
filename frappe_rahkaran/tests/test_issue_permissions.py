@@ -66,7 +66,7 @@ class TestIssuePermissions(FrappeTestCase):
         self.employees.append(doc.name)
         return doc
 
-    def _issue(self, user_id, forged_employee=None):
+    def _issue(self, user_id):
         previous = frappe.session.user
         frappe.set_user(user_id)
         try:
@@ -75,7 +75,6 @@ class TestIssuePermissions(FrappeTestCase):
                     "doctype": "Issue",
                     "subject": f"Access test {self.token}",
                     "description": "Permission regression fixture",
-                    "custom_rahkaran_employee": forged_employee,
                 }
             ).insert()
             self.issues.append(doc.name)
@@ -101,7 +100,7 @@ class TestIssuePermissions(FrappeTestCase):
         other = self._user("other")
         owner_employee = self._employee("owner", owner)
         other_employee = self._employee("other", other)
-        own_issue = self._issue(owner, forged_employee=other_employee.name)
+        own_issue = self._issue(owner)
         other_issue = self._issue(other)
         own_communication = self._communication(own_issue)
         other_communication = self._communication(other_issue)

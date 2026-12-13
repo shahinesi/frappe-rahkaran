@@ -492,6 +492,11 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
     if not active:
         return doc.name, "created_inactive"
     if not can_send_welcome:
+        # Frappe's User defaults can re-enable a newly inserted record; keep
+        # accounts pending password setup explicitly disabled.
+        if doc.enabled:
+            doc.enabled = 0
+            doc.save(ignore_permissions=True)
         return doc.name, "pending_activation"
     return doc.name, "created_pending_password_setup"
 
