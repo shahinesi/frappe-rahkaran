@@ -1,6 +1,6 @@
 # Extend an existing, complete Frappe/ERPNext v17 runtime without rebuilding its
 # framework or replacing its installed applications.
-ARG BASE_IMAGE
+ARG BASE_IMAGE=base-image-required
 FROM ${BASE_IMAGE}
 
 ARG HRMS_COMMIT
