@@ -333,6 +333,12 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         }
         with patch("frappe_rahkaran.sync.service._read_section", return_value=self.section):
             first, _, _ = _sync_employees(self.settings, self.section, organization, False)
+            employee_name = frappe.db.get_value(
+                "Employee", {"custom_rahkaran_employee_id": self.external_id}, "name"
+            )
+            user_name = frappe.db.get_value("User", {"username": self.national_id}, "name")
+            employee_before = frappe.get_doc("Employee", employee_name).as_dict()
+            user_before = frappe.get_doc("User", user_name).as_dict()
             second, _, _ = _sync_employees(self.settings, self.section, organization, False)
 
         employee_name = frappe.db.get_value(
@@ -358,11 +364,25 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         )
         self.assertEqual(frappe.db.get_value("User", user_name, "custom_rahkaran_managed"), 1)
         self.assertEqual(first["employees_created"], 1)
-        self.assertEqual(second["employees_updated"], 0)
+        employee_after = frappe.get_doc("Employee", employee_name).as_dict()
+        user_after = frappe.get_doc("User", user_name).as_dict()
+        employee_changes = {
+            key: (employee_before.get(key), employee_after.get(key))
+            for key in employee_before
+            if employee_before.get(key) != employee_after.get(key)
+        }
+        user_changes = {
+            key: (user_before.get(key), user_after.get(key))
+            for key in user_before
+            if user_before.get(key) != user_after.get(key)
+        }
+        self.assertEqual(
+            second["employees_updated"], 0, f"Employee fields changed: {employee_changes}"
+        )
         self.assertEqual(second["employees_unchanged"], 1)
         self.assertEqual(first["users_pending_activation"], 0)
         self.assertEqual(second["users_pending_activation"], 0)
-        self.assertEqual(second["users_updated"], 0)
+        self.assertEqual(second["users_updated"], 0, f"User fields changed: {user_changes}")
 
     def test_duplicate_source_mobile_does_not_block_user_creation(self):
         shared_mobile = f"09{uuid4().int % 10**9:09d}"

@@ -699,6 +699,16 @@ def _apply_source_mobile(doc, fieldname, marker_field, source_value):
     return changed
 
 
+def _employee_value_matches(fieldname, current, expected):
+    """Compare ERPNext Date values with canonical API date strings."""
+    if fieldname in {"date_of_joining", "date_of_birth"}:
+        try:
+            return parse_report_date(current) == parse_report_date(expected)
+        except (TypeError, ValueError):
+            return False
+    return current == expected
+
+
 def _user_mobile_conflict(mobile, user_name=None):
     """User.mobile_no is unique in Frappe; never let a duplicate phone reject the User."""
     if not isinstance(mobile, str) or not mobile.strip():
@@ -773,7 +783,7 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
                     if doc.get(USER_DISABLED_BY_SYNC_FIELD)
                     else (user_name, "pending_activation")
                 )
-            changed = bool(full_name and doc.first_name != full_name)
+            changed = bool(full_name and doc.full_name != full_name)
             if not _user_mobile_conflict(mobile, user_name):
                 changed = (
                     _apply_source_mobile(doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile)
@@ -796,7 +806,7 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
             # Reuse an exact, non-privileged identity without taking control of its profile.
             return doc.name, "linked_existing"
         changed = False
-        if full_name and doc.first_name != full_name:
+        if full_name and doc.full_name != full_name:
             doc.first_name = full_name
             changed = True
         if doc.username != username:
@@ -1028,7 +1038,10 @@ def _sync_employees(settings, section, organization, dry_run):
             if existing_name:
                 current_employee = frappe.get_doc("Employee", existing_name)
                 employee_changed = any(
-                    value not in (None, "") and current_employee.get(fieldname) != value
+                    value not in (None, "")
+                    and not _employee_value_matches(
+                        fieldname, current_employee.get(fieldname), value
+                    )
                     for fieldname, value in data.items()
                 )
                 employee_changed = employee_changed or (
@@ -1094,7 +1107,7 @@ def _sync_employees(settings, section, organization, dry_run):
         employee_changed = not existing_name
         for fieldname, value in data.items():
             if value not in (None, ""):
-                if doc.get(fieldname) != value:
+                if not _employee_value_matches(fieldname, doc.get(fieldname), value):
                     employee_changed = True
                 setattr(doc, fieldname, value)
         employee_changed = _apply_source_mobile(
