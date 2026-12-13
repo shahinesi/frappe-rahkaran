@@ -13,18 +13,18 @@ WORKDIR /home/frappe/frappe-bench
 
 # HRMS is supplied as a local BuildKit named context pinned to HRMS_COMMIT.
 # Copy only its app/package sources; repository credentials and .git metadata do
-# not enter the image. SOURCE_COMMIT.txt is checked and then discarded.
-COPY --from=hrms /SOURCE_COMMIT.txt /tmp/rahkaran-build/hrms-source-commit
-COPY --from=hrms /hrms /home/frappe/frappe-bench/apps/hrms/hrms
-COPY --from=hrms /frontend /home/frappe/frappe-bench/apps/hrms/frontend
-COPY --from=hrms /roster /home/frappe/frappe-bench/apps/hrms/roster
-COPY --from=hrms /frappe-ui /home/frappe/frappe-bench/apps/hrms/frappe-ui
-COPY --from=hrms /pyproject.toml /home/frappe/frappe-bench/apps/hrms/pyproject.toml
-COPY --from=hrms /MANIFEST.in /home/frappe/frappe-bench/apps/hrms/MANIFEST.in
-COPY --from=hrms /license.txt /home/frappe/frappe-bench/apps/hrms/license.txt
-COPY --from=hrms /README.md /home/frappe/frappe-bench/apps/hrms/README.md
-COPY --from=hrms /package.json /home/frappe/frappe-bench/apps/hrms/package.json
-COPY --from=hrms /yarn.lock /home/frappe/frappe-bench/apps/hrms/yarn.lock
+# not enter the image. Files are owned by frappe for pip and asset builds.
+COPY --chown=frappe:frappe --from=hrms /SOURCE_COMMIT.txt /tmp/rahkaran-build/hrms-source-commit
+COPY --chown=frappe:frappe --from=hrms /hrms /home/frappe/frappe-bench/apps/hrms/hrms
+COPY --chown=frappe:frappe --from=hrms /frontend /home/frappe/frappe-bench/apps/hrms/frontend
+COPY --chown=frappe:frappe --from=hrms /roster /home/frappe/frappe-bench/apps/hrms/roster
+COPY --chown=frappe:frappe --from=hrms /frappe-ui /home/frappe/frappe-bench/apps/hrms/frappe-ui
+COPY --chown=frappe:frappe --from=hrms /pyproject.toml /home/frappe/frappe-bench/apps/hrms/pyproject.toml
+COPY --chown=frappe:frappe --from=hrms /MANIFEST.in /home/frappe/frappe-bench/apps/hrms/MANIFEST.in
+COPY --chown=frappe:frappe --from=hrms /license.txt /home/frappe/frappe-bench/apps/hrms/license.txt
+COPY --chown=frappe:frappe --from=hrms /README.md /home/frappe/frappe-bench/apps/hrms/README.md
+COPY --chown=frappe:frappe --from=hrms /package.json /home/frappe/frappe-bench/apps/hrms/package.json
+COPY --chown=frappe:frappe --from=hrms /yarn.lock /home/frappe/frappe-bench/apps/hrms/yarn.lock
 
 RUN test -n "${HRMS_COMMIT}" \
     && test -n "${RAHKARAN_BRANCH}" \
