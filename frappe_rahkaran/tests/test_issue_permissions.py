@@ -166,6 +166,7 @@ class TestIssuePermissions(FrappeTestCase):
         previous = frappe.session.user
         frappe.set_user(owner)
         try:
+            own_issue.reload()
             own_issue.custom_rahkaran_employee = other_employee.name
             own_issue.status = "Closed"
             own_issue.description = "Follow-up from the owner"
