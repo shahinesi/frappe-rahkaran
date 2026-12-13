@@ -1,0 +1,56 @@
+# syntax=docker/dockerfile:1.7
+# Extend an existing, complete Frappe/ERPNext v17 runtime without rebuilding its
+# framework or replacing its installed applications.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+ARG HRMS_COMMIT
+ARG RAHKARAN_BRANCH
+ARG RAHKARAN_COMMIT
+ARG RAHKARAN_REPOSITORY=https://github.com/shahinesi/frappe-rahkaran.git
+
+USER frappe
+WORKDIR /home/frappe/frappe-bench
+
+# HRMS is supplied as a local BuildKit named context pinned to HRMS_COMMIT.
+# Copy only its app/package sources; repository credentials and .git metadata do
+# not enter the image. SOURCE_COMMIT.txt is checked and then discarded.
+COPY --from=hrms /SOURCE_COMMIT.txt /tmp/rahkaran-build/hrms-source-commit
+COPY --from=hrms /hrms /home/frappe/frappe-bench/apps/hrms/hrms
+COPY --from=hrms /frontend /home/frappe/frappe-bench/apps/hrms/frontend
+COPY --from=hrms /roster /home/frappe/frappe-bench/apps/hrms/roster
+COPY --from=hrms /frappe-ui /home/frappe/frappe-bench/apps/hrms/frappe-ui
+COPY --from=hrms /pyproject.toml /home/frappe/frappe-bench/apps/hrms/pyproject.toml
+COPY --from=hrms /MANIFEST.in /home/frappe/frappe-bench/apps/hrms/MANIFEST.in
+COPY --from=hrms /license.txt /home/frappe/frappe-bench/apps/hrms/license.txt
+COPY --from=hrms /README.md /home/frappe/frappe-bench/apps/hrms/README.md
+COPY --from=hrms /package.json /home/frappe/frappe-bench/apps/hrms/package.json
+COPY --from=hrms /yarn.lock /home/frappe/frappe-bench/apps/hrms/yarn.lock
+
+RUN test -n "${HRMS_COMMIT}" \
+    && test -n "${RAHKARAN_BRANCH}" \
+    && test -n "${RAHKARAN_COMMIT}" \
+    && test "$(tr -d '\r\n' </tmp/rahkaran-build/hrms-source-commit)" = "${HRMS_COMMIT}" \
+    && env/bin/python -m pip install --no-deps --editable apps/hrms \
+    && bench get-app --skip-assets --branch "${RAHKARAN_BRANCH}" frappe_rahkaran "${RAHKARAN_REPOSITORY}" \
+    && git -C apps/frappe_rahkaran checkout --detach "${RAHKARAN_COMMIT}" \
+    && test "$(git -C apps/frappe_rahkaran rev-parse HEAD)" = "${RAHKARAN_COMMIT}" \
+    && rm -f /tmp/rahkaran-build/hrms-source-commit
+
+RUN grep -qxF hrms sites/apps.txt || printf 'hrms\n' >> sites/apps.txt
+
+# Build app assets in the same standard Bench process used for the base image,
+# then merge them into the image asset directory consumed by frappe_docker's
+# entrypoint when it links assets into the mounted sites volume.
+RUN bench build --app hrms \
+    && bench build --app frappe_rahkaran \
+    && test -d sites/assets \
+    && cp -a sites/assets/. assets/ \
+    && rm -rf sites/assets \
+    && test -f assets/frappe_rahkaran/js/rahkaran_settings.js \
+    && rm -rf /tmp/rahkaran-build
+
+LABEL org.opencontainers.image.title="Frappe ERPNext v17 with HRMS and Rahkaran" \
+      org.opencontainers.image.source="https://github.com/shahinesi/frappe-rahkaran" \
+      org.opencontainers.image.revision="${RAHKARAN_COMMIT}" \
+      io.shahinesi.hrms.revision="${HRMS_COMMIT}"

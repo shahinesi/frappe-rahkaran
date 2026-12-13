@@ -5,7 +5,7 @@ description = "Rahkaran API connector for Frappe, ERPNext and HRMS"
 requires-python = ">=3.14"
 readme = "README.md"
 dynamic = ["version"]
-dependencies = ["jalaali==0.0.1"]
+dependencies = ["cryptography>=44", "jalaali==0.0.1"]
 
 [build-system]
 requires = ["flit_core >=3.4,<4"]
