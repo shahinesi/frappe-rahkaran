@@ -69,6 +69,7 @@
 "A verified date of joining is required for a new Employee.","برای کارمند جدید، تاریخ شروع معتبر لازم است.",""
 "Map the verified hiring date, then rerun synchronization.","تاریخ استخدام تأییدشده را نگاشت و همگام‌سازی را دوباره اجرا کنید.",""
 "National ID is missing; the User was not created.","شناسه ملی موجود نیست؛ کاربر ایجاد نشد.",""
+"Employee has no national ID; User was not created","کارمند شناسه ملی ندارد؛ کاربر ایجاد نشد.",""
 "Correct the source mapping, then rerun synchronization.","نگاشت منبع را اصلاح و همگام‌سازی را دوباره اجرا کنید.",""
 "National ID is invalid; the User was not created.","شناسه ملی نامعتبر است؛ کاربر ایجاد نشد.",""
 "Correct the national ID source, then rerun synchronization.","منبع شناسه ملی را اصلاح و همگام‌سازی را دوباره اجرا کنید.",""
