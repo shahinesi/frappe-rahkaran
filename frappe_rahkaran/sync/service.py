@@ -669,6 +669,16 @@ def _save_employee_from_sync(doc):
         frappe.flags.rahkaran_mobile_sync = previous
 
 
+def _insert_employee_from_sync(doc):
+    """Insert an Employee without treating the source mobile as a manual edit."""
+    previous = getattr(frappe.flags, "rahkaran_mobile_sync", False)
+    frappe.flags.rahkaran_mobile_sync = True
+    try:
+        doc.insert(ignore_permissions=True, ignore_mandatory=True)
+    finally:
+        frappe.flags.rahkaran_mobile_sync = previous
+
+
 def _apply_source_mobile(doc, fieldname, marker_field, source_value):
     """Update an empty or integration-owned phone, preserving manual values."""
     if not isinstance(source_value, str) or not source_value.strip():
@@ -1107,7 +1117,7 @@ def _sync_employees(settings, section, organization, dry_run):
                     counts["employees_updated"] += 1
                 else:
                     # Do not invent Gender or Date of Birth for mandatory HRMS fields.
-                    doc.insert(ignore_permissions=True, ignore_mandatory=True)
+                    _insert_employee_from_sync(doc)
                     counts["employees_created"] += 1
             except Exception as exc:
                 frappe.db.rollback(save_point="rahkaran_employee_row")
