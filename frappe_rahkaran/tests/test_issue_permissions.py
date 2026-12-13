@@ -15,6 +15,7 @@ from frappe_rahkaran.organization import validate_reports_to_chain
 class TestIssuePermissions(FrappeTestCase):
     @classmethod
     def setUpClass(cls):
+        super().setUpClass()
         cls.company = frappe.get_all("Company", pluck="name", limit=1)[0]
         cls.gender = (
             "Male"
@@ -23,6 +24,7 @@ class TestIssuePermissions(FrappeTestCase):
         )
 
     def setUp(self):
+        super().setUp()
         self.token = uuid4().hex[:10]
         self.users = []
         self.employees = []
@@ -256,6 +258,10 @@ class TestIssuePermissions(FrappeTestCase):
         self.assertTrue(frappe.has_permission("Issue", "read", doc=issue, user=admin))
         self.assertTrue(frappe.has_permission("Issue", "write", doc=issue, user=admin))
         self.assertTrue(frappe.has_permission("Issue", "create", user=admin))
+        manager_permissions = frappe.permissions.get_role_permissions("Issue", user=admin)
+        self.assertTrue(manager_permissions.read)
+        self.assertTrue(manager_permissions.write)
+        self.assertTrue(manager_permissions.create)
         self.assertFalse(frappe.db.exists("Employee", {"user_id": admin}))
         previous = frappe.session.user
         frappe.set_user(admin)

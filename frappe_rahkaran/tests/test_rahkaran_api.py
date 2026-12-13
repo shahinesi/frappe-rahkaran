@@ -16,7 +16,7 @@ class TestRahkaranAPI(FrappeTestCase):
 		private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 		public_numbers = private_key.public_key().public_numbers()
 		modulus = format(public_numbers.n, "X")
-		exponent = format(public_numbers.e, "X")
+		exponent = format(public_numbers.e, "X").zfill(6)
 
 		ciphertext = encrypt_password("session-1", "secret", modulus, exponent)
 		plaintext = private_key.decrypt(
@@ -38,7 +38,7 @@ class TestRahkaranAPI(FrappeTestCase):
 			json=lambda: {
 				"id": "session-2",
 				"M": format(public_numbers.n, "X"),
-				"E": format(public_numbers.e, "X"),
+				"E": format(public_numbers.e, "X").zfill(6),
 			},
 			headers={"Set-Cookie": "challenge=abc; Path=/; Secure"},
 			cookies={},
@@ -77,7 +77,7 @@ class TestRahkaranAPI(FrappeTestCase):
 			json=lambda: {
 				"id": "session-3",
 				"M": format(public_numbers.n, "X"),
-				"E": format(public_numbers.e, "X"),
+				"E": format(public_numbers.e, "X").zfill(6),
 			},
 			headers={},
 			cookies={},

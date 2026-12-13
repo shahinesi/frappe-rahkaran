@@ -43,6 +43,37 @@ def ensure_employee_issue_role():
         if permission.meta.has_field(field):
             permission.set(field, 0)
     permission.save(ignore_permissions=True)
+
+    # Once any Custom DocPerm exists for a DocType, Frappe evaluates the custom
+    # permission set instead of the standard DocPerm rows. Preserve the expected
+    # System Manager access explicitly in that custom set.
+    manager_permission_name = frappe.db.get_value(
+        "Custom DocPerm",
+        {"parent": "Issue", "role": "System Manager", "permlevel": 0, "if_owner": 0},
+        "name",
+    )
+    if not manager_permission_name:
+        from frappe.permissions import add_permission
+
+        manager_permission_name = add_permission("Issue", "System Manager", 0, "read")
+    manager_permission = frappe.get_doc("Custom DocPerm", manager_permission_name)
+    for field in ("read", "create", "write"):
+        manager_permission.set(field, 1)
+    for field in (
+        "delete",
+        "submit",
+        "cancel",
+        "amend",
+        "print",
+        "email",
+        "export",
+        "share",
+        "report",
+        "select",
+    ):
+        if manager_permission.meta.has_field(field):
+            manager_permission.set(field, 0)
+    manager_permission.save(ignore_permissions=True)
     communication_permission_name = frappe.db.get_value(
         "Custom DocPerm",
         {"parent": "Communication", "role": EMPLOYEE_ISSUE_ROLE, "permlevel": 0, "if_owner": 0},

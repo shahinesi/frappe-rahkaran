@@ -31,13 +31,26 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.settings.approved_snapshot_row_count = 0
         self.settings.smtp_verified = 0
         self.settings.send_welcome_email = 0
+        self.gender = (
+            "Male"
+            if frappe.db.exists("Gender", "Male")
+            else frappe.get_all("Gender", pluck="name", limit=1)[0]
+        )
         self.external_id = f"RAH-{uuid4().hex}"
         self.national_id = f"{uuid4().int % 10**10:010d}"
         self.section = {
             "title": "Verified test section",
             "columns": [
                 {"name": name, "label": name}
-                for name in ("id", "nationalId", "fullName", "statusTitle", "hireDate")
+                for name in (
+                    "id",
+                    "nationalId",
+                    "fullName",
+                    "statusTitle",
+                    "hireDate",
+                    "dateOfBirth",
+                    "gender",
+                )
             ],
             "rows": [
                 {
@@ -46,6 +59,8 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                     "fullName": "کارمند آزمایشی چندبخشی",
                     "statusTitle": "فعال",
                     "hireDate": "2020-03-15",
+                    "dateOfBirth": "1990-01-01",
+                    "gender": self.gender,
                 }
             ],
         }
@@ -56,6 +71,8 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                 "full_name": "fullName",
                 "employee_status": "statusTitle",
                 "date_of_joining": "hireDate",
+                "date_of_birth": "dateOfBirth",
+                "gender": "gender",
             }
         )
 
