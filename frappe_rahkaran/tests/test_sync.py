@@ -275,6 +275,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         )
         log = frappe.get_doc("Rahkaran Sync Log", result["log"])
 
+        self.assertTrue(result["ok"])
         self.assertEqual(log.status, "Partial Success")
         self.assertEqual(len(log.item_errors), 1)
         detail = log.item_errors[0]
@@ -647,6 +648,179 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertEqual(result["users_pending_employee"], 1)
         self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 0)
         self.assertNotIn("Rahkaran Employee", frappe.get_roles(user.name))
+
+    def test_employee_savepoint_keeps_later_employee_and_creates_safe_user(self):
+        import frappe_rahkaran.sync.service as sync_service
+
+        second = json.loads(json.dumps(self.section))
+        second_row = json.loads(json.dumps(second["rows"][0]))
+        second_row.update(
+            {
+                "id": f"{self.external_id}-second",
+                "employeeCode": f"E-{uuid4().hex[:8]}",
+                "nationalId": f"{uuid4().int % 10**10:010d}",
+                "mobile": f"09{uuid4().int % 10**9:09d}",
+                "fullName": "کارمند دوم آزمایشی",
+            }
+        )
+        second["rows"].append(second_row)
+        original_insert = sync_service._insert_employee_from_sync
+
+        def insert_then_fail_one(doc):
+            original_insert(doc)
+            if doc.get("custom_rahkaran_employee_id") == self.external_id:
+                raise frappe.ValidationError(
+                    f"Rejected row {self.national_id} {self.mobile}"
+                )
+
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+        with (
+            patch("frappe_rahkaran.sync.service._read_section", return_value=second),
+            patch(
+                "frappe_rahkaran.sync.service._insert_employee_from_sync",
+                side_effect=insert_then_fail_one,
+            ),
+        ):
+            result, _, _ = _sync_employees(self.settings, second, organization, False)
+
+        failed_user = self.national_id
+        second_user = second_row["nationalId"]
+        self.assertFalse(
+            frappe.db.exists("Employee", {"custom_rahkaran_employee_id": self.external_id})
+        )
+        self.assertTrue(
+            frappe.db.exists(
+                "Employee", {"custom_rahkaran_employee_id": second_row["id"]}
+            )
+        )
+        self.assertEqual(frappe.db.get_value("User", failed_user, "enabled"), 0)
+        self.assertTrue(frappe.db.exists("User", {"username": second_user}))
+        self.assertEqual(result["employees_created"], 1)
+        self.assertEqual(result["users_created"], 2)
+        self.assertEqual(result["users_failed"], 0)
+        self.assertEqual(result["records_skipped"], 1)
+        employee_error = next(
+            item for item in result["item_errors"] if item["stage"] == "Employee Upsert"
+        )
+        self.assertEqual(employee_error["employee_code"], self.section["rows"][0]["employeeCode"])
+        self.assertNotIn(self.national_id, employee_error["safe_reason"])
+        self.assertNotIn(self.mobile, employee_error["safe_reason"])
+
+    def test_user_savepoint_rolls_back_failed_user_and_continues(self):
+        import frappe_rahkaran.sync.service as sync_service
+
+        second = json.loads(json.dumps(self.section))
+        second_row = json.loads(json.dumps(second["rows"][0]))
+        second_row.update(
+            {
+                "id": f"{self.external_id}-second",
+                "employeeCode": f"E-{uuid4().hex[:8]}",
+                "nationalId": f"{uuid4().int % 10**10:010d}",
+                "mobile": f"09{uuid4().int % 10**9:09d}",
+                "fullName": "کارمند دوم آزمایشی",
+            }
+        )
+        second["rows"].append(second_row)
+        original_upsert = sync_service._upsert_user
+
+        def create_then_fail_one(national_id, *args, **kwargs):
+            result = original_upsert(national_id, *args, **kwargs)
+            dry_run = kwargs.get("dry_run", args[-1] if args else False)
+            if national_id == self.national_id and not dry_run:
+                raise frappe.ValidationError(f"User write failed for {self.national_id}")
+            return result
+
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+        with (
+            patch("frappe_rahkaran.sync.service._read_section", return_value=second),
+            patch("frappe_rahkaran.sync.service._upsert_user", side_effect=create_then_fail_one),
+        ):
+            result, _, _ = _sync_employees(self.settings, second, organization, False)
+
+        self.assertTrue(
+            frappe.db.exists("Employee", {"custom_rahkaran_employee_id": self.external_id})
+        )
+        self.assertFalse(frappe.db.exists("User", {"username": self.national_id}))
+        self.assertTrue(frappe.db.exists("User", {"username": second_row["nationalId"]}))
+        self.assertEqual(result["employees_created"], 2)
+        self.assertEqual(result["users_created"], 1)
+        self.assertEqual(result["users_failed"], 1)
+        self.assertEqual(result["records_skipped"], 1)
+        user_error = next(
+            item
+            for item in result["item_errors"]
+            if item["stage"] == "User Processing" and item["field"] == "user"
+        )
+        self.assertNotIn(self.national_id, user_error["safe_reason"])
+
+    def test_employee_user_link_savepoint_reverts_only_failed_link(self):
+        from frappe.model.document import Document
+
+        second = json.loads(json.dumps(self.section))
+        second_row = json.loads(json.dumps(second["rows"][0]))
+        second_row.update(
+            {
+                "id": f"{self.external_id}-second",
+                "employeeCode": f"E-{uuid4().hex[:8]}",
+                "nationalId": f"{uuid4().int % 10**10:010d}",
+                "mobile": f"09{uuid4().int % 10**9:09d}",
+                "fullName": "کارمند دوم آزمایشی",
+            }
+        )
+        second["rows"].append(second_row)
+        original_save = Document.save
+
+        def save_then_fail_first_link(doc, *args, **kwargs):
+            result = original_save(doc, *args, **kwargs)
+            if (
+                doc.doctype == "Employee"
+                and doc.get("custom_rahkaran_employee_id") == self.external_id
+                and doc.user_id
+            ):
+                raise frappe.ValidationError("Employee user link rejected")
+            return result
+
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+        with (
+            patch("frappe_rahkaran.sync.service._read_section", return_value=second),
+            patch.object(Document, "save", autospec=True, side_effect=save_then_fail_first_link),
+        ):
+            result, _, _ = _sync_employees(self.settings, second, organization, False)
+
+        first_employee = frappe.db.get_value(
+            "Employee", {"custom_rahkaran_employee_id": self.external_id}, "name"
+        )
+        second_employee = frappe.db.get_value(
+            "Employee", {"custom_rahkaran_employee_id": second_row["id"]}, "name"
+        )
+        self.assertTrue(first_employee)
+        self.assertTrue(second_employee)
+        self.assertFalse(frappe.db.get_value("Employee", first_employee, "user_id"))
+        self.assertEqual(frappe.db.get_value("User", self.national_id, "enabled"), 0)
+        self.assertEqual(
+            frappe.db.get_value("Employee", second_employee, "user_id"),
+            second_row["nationalId"] + "@example.test",
+        )
+        self.assertEqual(result["employees_created"], 2)
+        self.assertEqual(result["records_skipped"], 1)
+        self.assertTrue(
+            any(item["stage"] == "User Link" for item in result["item_errors"])
+        )
 
     def test_unmapped_status_blocks_updates_and_snapshot_deactivation(self):
         self.section["rows"][0]["statusTitle"] = "وضعیت ناشناخته"

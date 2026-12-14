@@ -179,12 +179,13 @@ function run_sync(frm, dry_run) {
 			if (!result) return;
 			const status = result.status || (result.ok ? "Success" : "Failed");
 			const warnings = Array.isArray(result.warnings) ? result.warnings : [];
-			const summary = __("Read {0}; Employees created {1}, updated {2}; Users created {3}, updated {4}.", [
+			const summary = __("Read {0}; Employees created {1}, updated {2}; Users created {3}, updated {4}, failed {5}.", [
 				result.records_read || 0,
 				result.employees_created || 0,
 				result.employees_updated || 0,
 				result.users_created || 0,
 				result.users_updated || 0,
+				result.users_failed || 0,
 			]);
 			const warning_list = warnings.length
 				? `<p>${escape_text(__("Warnings"))}</p><ul>${warnings.map((warning) => `<li>${escape_text(warning)}</li>`).join("")}</ul>`

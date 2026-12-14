@@ -56,6 +56,17 @@ ORGANIZATION_FIELDS = {
     "manager_id",
 }
 ORG_EMPLOYEE_FACTS = EMPLOYEE_FIELDS - {"employee_id"}
+USER_NON_FAILURE_RESULTS = {
+    "created_pending_password_setup",
+    "created",
+    "created_inactive",
+    "updated",
+    "updated_inactive",
+    "unchanged",
+    "linked_existing",
+    "pending_activation",
+    "pending_employee",
+}
 NATIONAL_ID_PATTERN = re.compile(r"^[0-9]{10}$")
 EMAIL_DOMAIN_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$", re.I)
 EMPLOYEE_EXTERNAL_ID = "custom_rahkaran_employee_id"
@@ -148,7 +159,11 @@ def _record_employee_issue(
     action,
     source="Employee Report",
     source_value=None,
+    reason_detail=None,
 ):
+    safe_reason = _(reason)
+    if reason_detail:
+        safe_reason = _("{0}: {1}").format(safe_reason, _(reason_detail))
     details.append(
         {
             # Select values are persisted in their canonical English form; Frappe
@@ -162,7 +177,7 @@ def _record_employee_issue(
             "field": field,
             **_employee_log_identity(values),
             "source_value": _safe_source_value(field, source_value),
-            "safe_reason": _(reason),
+            "safe_reason": safe_reason,
             "severity": severity,
             "result": result,
             "action": _(action),
@@ -170,7 +185,7 @@ def _record_employee_issue(
     )
 
 
-def _record_user_issue(details, values, user_result):
+def _record_user_issue(details, values, user_result, reason_detail=None):
     issues = {
         "no_national_id": (
             "national_id",
@@ -240,6 +255,7 @@ def _record_user_issue(details, values, user_result):
         severity=severity,
         result="Partial",
         action=action,
+        reason_detail=reason_detail if user_result == "user_sync_failed" else None,
         source_value=(
             values.get("mobile_no") if field == "mobile_no" else values.get("national_id")
         ),
@@ -251,6 +267,7 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts):
     """Keep a resolvable User identity without enabling or granting Employee access."""
     national_id = values.get("national_id")
     if national_id in (None, ""):
+        counts["users_failed"] += 1
         safe_warning = _record_user_issue(counts["item_errors"], values, "no_national_id")
         if safe_warning:
             counts["warnings"].add(safe_warning)
@@ -260,7 +277,7 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts):
         part for part in (values.get("first_name"), values.get("last_name")) if part
     )
     try:
-        user_name, user_result = _upsert_user(
+        user_name, user_result = _upsert_user_isolated(
             national_id,
             str(full_name),
             values.get("mobile_no"),
@@ -268,8 +285,14 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts):
             settings,
             dry_run,
         )
-    except Exception:
+    except Exception as exc:
         user_name, user_result = None, "user_sync_failed"
+        reason_detail = _safe_exception_detail(exc, values)
+    else:
+        reason_detail = None
+
+    if user_result not in USER_NON_FAILURE_RESULTS:
+        counts["users_failed"] += 1
 
     if user_result in ("created_inactive",):
         counts["users_created"] += 1
@@ -282,7 +305,9 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts):
     elif user_result == "linked_existing":
         counts["users_linked_existing"] += 1
     elif user_result not in ("pending_activation", "pending_employee"):
-        safe_warning = _record_user_issue(counts["item_errors"], values, user_result)
+        safe_warning = _record_user_issue(
+            counts["item_errors"], values, user_result, reason_detail=reason_detail
+        )
         if safe_warning:
             counts["warnings"].add(safe_warning)
 
@@ -292,7 +317,19 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts):
         if user_result != "linked_existing" and "Rahkaran Employee" in set(
             frappe.get_roles(user_name)
         ):
-            frappe.get_doc("User", user_name).remove_roles("Rahkaran Employee")
+            frappe.db.savepoint("rahkaran_pending_user_role")
+            try:
+                frappe.get_doc("User", user_name).remove_roles("Rahkaran Employee")
+            except Exception as exc:
+                frappe.db.rollback(save_point="rahkaran_pending_user_role")
+                counts["users_failed"] += 1
+                counts["warnings"].add(_safe_error(exc))
+                _record_user_issue(
+                    counts["item_errors"],
+                    values,
+                    "user_sync_failed",
+                    reason_detail=_safe_exception_detail(exc, values),
+                )
         counts["users_pending_employee"] += 1
         _record_user_issue(counts["item_errors"], values, "pending_employee_link")
 
@@ -867,6 +904,38 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
     return doc.name, "created_pending_password_setup"
 
 
+def _upsert_user_isolated(national_id, full_name, mobile, status, settings, dry_run):
+    """Keep a failed User insert/update from poisoning later sync records."""
+    if dry_run:
+        return _upsert_user(national_id, full_name, mobile, status, settings, True)
+
+    frappe.db.savepoint("rahkaran_user_row")
+    try:
+        return _upsert_user(national_id, full_name, mobile, status, settings, False)
+    except Exception:
+        frappe.db.rollback(save_point="rahkaran_user_row")
+        raise
+
+
+def _safe_exception_detail(exc, values=None):
+    """Return useful validation detail while removing credentials and personal IDs."""
+    detail = " ".join(str(exc or "").split())
+    values = values or {}
+    for field in ("national_id", "mobile_no"):
+        private_value = values.get(field)
+        if private_value not in (None, ""):
+            detail = detail.replace(str(private_value), _("[redacted]"))
+    detail = re.sub(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", _("[redacted]"), detail)
+    detail = re.sub(r"(?<!\d)(?:\d[\s-]*){9,}\d(?!\d)", _("[redacted]"), detail)
+    detail = re.sub(r"(?i)(bearer\s+|token\s*[:=]\s*)\S+", r"\1" + _("[redacted]"), detail)
+    detail = re.sub(
+        r"(?i)(password|cookie|secret)\s*[:=]\s*[^\s,;]+",
+        r"\1=" + _("[redacted]"),
+        detail,
+    )
+    return detail[:300]
+
+
 def _validate_manager_graph(rows):
     graph = {}
     for values in rows:
@@ -969,6 +1038,7 @@ def _sync_employees(settings, section, organization, dry_run):
         "employees_unchanged": 0,
         "users_created": 0,
         "users_updated": 0,
+        "users_failed": 0,
         "users_unchanged": 0,
         "users_linked_existing": 0,
         "users_pending_activation": 0,
@@ -1007,6 +1077,7 @@ def _sync_employees(settings, section, organization, dry_run):
                 stage="Employee Validation",
                 field="employee",
                 reason="Employee values failed validation.",
+                reason_detail=_safe_exception_detail(exc, values),
                 action="Review required Employee fields and mapping, then rerun synchronization.",
             )
             continue
@@ -1056,9 +1127,11 @@ def _sync_employees(settings, section, organization, dry_run):
             else:
                 employee_changed = False
             if national_id not in (None, ""):
-                user_name, user_result = _upsert_user(
+                user_name, user_result = _upsert_user_isolated(
                     national_id, str(full_name), mobile, values["status"], settings, True
                 )
+                if user_result not in USER_NON_FAILURE_RESULTS:
+                    counts["users_failed"] += 1
                 if user_result in ("created", "created_inactive"):
                     counts["users_created"] += 1
                 elif user_result == "updated":
@@ -1077,6 +1150,7 @@ def _sync_employees(settings, section, organization, dry_run):
                     _record_mobile_conflict(values, user_name, mobile, counts)
             else:
                 counts["warnings"].add(_record_user_issue(item_errors, values, "no_national_id"))
+                counts["users_failed"] += 1
             if not existing_name:
                 counts["employees_created"] += 1
             elif employee_changed:
@@ -1144,6 +1218,7 @@ def _sync_employees(settings, section, organization, dry_run):
                     stage="Employee Upsert",
                     field="employee",
                     reason="ERPNext rejected the Employee create or update.",
+                    reason_detail=_safe_exception_detail(exc, values),
                     action="Review Employee requirements, then rerun synchronization.",
                 )
                 continue
@@ -1154,16 +1229,23 @@ def _sync_employees(settings, section, organization, dry_run):
         # Create/update a User only after Employee persistence succeeds. This
         # avoids sending a welcome message for a rejected Employee row.
         user_name, user_result = None, "no_national_id"
+        user_error_detail = None
         if national_id not in (None, ""):
             try:
-                user_name, user_result = _upsert_user(
+                user_name, user_result = _upsert_user_isolated(
                     national_id, str(full_name), mobile, values["status"], settings, False
                 )
             except Exception as exc:
                 counts["warnings"].add(_safe_error(exc))
                 user_result = "user_sync_failed"
+                user_error_detail = _safe_exception_detail(exc, values)
         else:
             counts["warnings"].add(_record_user_issue(item_errors, values, "no_national_id"))
+
+        if user_result not in USER_NON_FAILURE_RESULTS:
+            counts["users_failed"] += 1
+            if user_result in ("no_national_id", "user_sync_failed"):
+                counts["records_skipped"] += 1
 
         if user_result == "created_pending_password_setup":
             counts["users_created"] += 1
@@ -1186,7 +1268,9 @@ def _sync_employees(settings, section, organization, dry_run):
             counts["users_pending_activation"] += 1
         elif user_result not in ("no_national_id", "user_sync_failed"):
             counts["records_skipped"] += 1
-            safe_warning = _record_user_issue(item_errors, values, user_result)
+            safe_warning = _record_user_issue(
+                item_errors, values, user_result, reason_detail=user_error_detail
+            )
             if safe_warning:
                 counts["warnings"].add(safe_warning)
 
@@ -1209,13 +1293,15 @@ def _sync_employees(settings, section, organization, dry_run):
 
         if user_name and not doc.user_id:
             doc.user_id = user_name
+            frappe.db.savepoint("rahkaran_employee_user_link")
             try:
                 doc.save(ignore_permissions=True)
                 if employee_actions.get(employee_id) == "unchanged":
                     counts["employees_unchanged"] -= 1
                     counts["employees_updated"] += 1
                     employee_actions[employee_id] = "updated"
-            except Exception:
+            except Exception as exc:
+                frappe.db.rollback(save_point="rahkaran_employee_user_link")
                 counts["records_skipped"] += 1
                 counts["snapshot_safe"] = False
                 _record_employee_issue(
@@ -1224,10 +1310,12 @@ def _sync_employees(settings, section, organization, dry_run):
                     stage="User Link",
                     field="user_id",
                     reason="The Employee to User link could not be saved.",
+                    reason_detail=_safe_exception_detail(exc, values),
                     severity="Error",
                     result="Partial",
                     action="Review the Employee and User records, then rerun synchronization.",
                 )
+                _upsert_pending_employee_user(values, settings, False, counts)
         # Employee hooks may update the linked User (for example, to assign
         # the employee role). Reassert the pending state after that linkage.
         if user_name and user_result == "pending_activation":
@@ -1269,6 +1357,7 @@ def _sync_employees(settings, section, organization, dry_run):
                     action="Correct the source manager link, then rerun synchronization.",
                 )
                 continue
+            frappe.db.savepoint("rahkaran_manager_link")
             try:
                 doc = frappe.get_doc("Employee", employee_name)
                 if doc.reports_to != manager_name:
@@ -1279,6 +1368,7 @@ def _sync_employees(settings, section, organization, dry_run):
                         counts["employees_updated"] += 1
                         employee_actions[employee_id] = "updated"
             except Exception as exc:
+                frappe.db.rollback(save_point="rahkaran_manager_link")
                 counts["records_skipped"] += 1
                 counts["snapshot_safe"] = False
                 counts["warnings"].add(_safe_error(exc))
@@ -1288,6 +1378,9 @@ def _sync_employees(settings, section, organization, dry_run):
                     stage="Manager Link",
                     field="reports_to",
                     reason="ERPNext rejected the manager relationship update.",
+                    reason_detail=_safe_exception_detail(
+                        exc, values_by_employee_id.get(employee_id, {})
+                    ),
                     action="Review the manager hierarchy, then rerun synchronization.",
                 )
 
@@ -1674,13 +1767,15 @@ def run_sync(dry_run=False, retry_of=None):
             bool(dry_run), records_read, employee_counts, organization, warnings
         )
         message = _(
-            "Read {0}; Employees created {1}, updated {2}; Users created {3}, updated {4}."
+            "Read {0}; Employees created {1}, updated {2}; Users created {3}, updated {4}, "
+            "failed {5}."
         ).format(
             records_read,
             employee_counts["employees_created"],
             employee_counts["employees_updated"],
             employee_counts["users_created"],
             employee_counts["users_updated"],
+            employee_counts.get("users_failed", 0),
         )
         _save_log(
             log,
@@ -1694,6 +1789,7 @@ def run_sync(dry_run=False, retry_of=None):
             employees_updated=employee_counts["employees_updated"],
             users_created=employee_counts["users_created"],
             users_updated=employee_counts["users_updated"],
+            users_failed=employee_counts.get("users_failed", 0),
             users_unchanged=employee_counts.get("users_unchanged", 0),
             users_linked_existing=employee_counts.get("users_linked_existing", 0),
             users_pending_activation=employee_counts.get("users_pending_activation", 0),
@@ -1731,7 +1827,7 @@ def run_sync(dry_run=False, retry_of=None):
             sync_at=None if dry_run else ended,
             snapshot_count=records_read if employee_counts["snapshot_safe"] else None,
         )
-        success = run_status in {"Success", "No Changes", "Dry Run"}
+        success = run_status in {"Success", "No Changes", "Partial Success", "Dry Run"}
         return {
             "ok": success,
             "status": run_status,

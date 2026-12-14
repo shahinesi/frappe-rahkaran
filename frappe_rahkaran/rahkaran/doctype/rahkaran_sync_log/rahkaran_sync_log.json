@@ -4,7 +4,7 @@
  "module": "Rahkaran",
  "autoname": "hash",
  "document_type": "Document",
- "field_order": ["status", "dry_run", "started_at", "ended_at", "duration_ms", "records_read", "records_created", "employees_created", "users_created", "records_updated", "employees_updated", "users_updated", "users_unchanged", "users_linked_existing", "users_pending_activation", "users_inactive", "users_pending_employee", "users_mobile_conflicts", "employees_deactivated", "employees_missing_mobile", "employees_missing_national_id", "employees_missing_hire_date", "organization_conflicts", "organization_nodes_read", "organization_nodes_created", "organization_nodes_updated", "organization_nodes_unchanged", "organization_nodes_missing_parent", "organization_employee_links", "organization_employee_unmatched", "organization_employee_ambiguous", "organization_employee_stale_links_cleared", "records_skipped", "warning_message", "error_message", "item_errors", "retry_of"],
+ "field_order": ["status", "dry_run", "started_at", "ended_at", "duration_ms", "records_read", "records_created", "employees_created", "users_created", "records_updated", "employees_updated", "users_updated", "users_failed", "users_unchanged", "users_linked_existing", "users_pending_activation", "users_inactive", "users_pending_employee", "users_mobile_conflicts", "employees_deactivated", "employees_missing_mobile", "employees_missing_national_id", "employees_missing_hire_date", "organization_conflicts", "organization_nodes_read", "organization_nodes_created", "organization_nodes_updated", "organization_nodes_unchanged", "organization_nodes_missing_parent", "organization_employee_links", "organization_employee_unmatched", "organization_employee_ambiguous", "organization_employee_stale_links_cleared", "records_skipped", "warning_message", "error_message", "item_errors", "retry_of"],
  "fields": [
   {"fieldname": "status", "fieldtype": "Select", "label": "Status", "options": "Running\nSuccess\nNo Changes\nPartial Success\nDry Run\nFailed", "reqd": 1, "in_list_view": 1},
   {"default": "0", "fieldname": "dry_run", "fieldtype": "Check", "label": "Dry Run", "in_list_view": 1},
@@ -18,6 +18,7 @@
   {"fieldname": "records_updated", "fieldtype": "Int", "label": "Records Updated"},
   {"fieldname": "employees_updated", "fieldtype": "Int", "label": "Employees Updated"},
   {"fieldname": "users_updated", "fieldtype": "Int", "label": "Users Updated"},
+  {"fieldname": "users_failed", "fieldtype": "Int", "label": "Users Failed", "read_only": 1},
   {"fieldname": "users_unchanged", "fieldtype": "Int", "label": "Users Unchanged"},
   {"fieldname": "users_linked_existing", "fieldtype": "Int", "label": "Existing Users Linked"},
   {"fieldname": "users_pending_activation", "fieldtype": "Int", "label": "Users Pending Activation"},
