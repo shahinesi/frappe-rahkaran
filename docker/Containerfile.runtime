@@ -14,7 +14,8 @@ USER frappe
 WORKDIR /home/frappe/frappe-bench
 
 RUN test -n "${RAHKARAN_COMMIT}" \
-    && git -C apps/frappe_rahkaran fetch --depth 1 origin "${RAHKARAN_BRANCH}" \
+    && git -C apps/frappe_rahkaran fetch --depth 1 "https://github.com/shahinesi/frappe-rahkaran.git" "${RAHKARAN_BRANCH}" \
+    && test "$(git -C apps/frappe_rahkaran rev-parse FETCH_HEAD)" = "${RAHKARAN_COMMIT}" \
     && git -C apps/frappe_rahkaran checkout --detach "${RAHKARAN_COMMIT}" \
     && test "$(git -C apps/frappe_rahkaran rev-parse HEAD)" = "${RAHKARAN_COMMIT}"
 
