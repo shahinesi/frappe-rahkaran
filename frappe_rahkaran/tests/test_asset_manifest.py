@@ -1,11 +1,15 @@
 import runpy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from frappe.tests.utils import FrappeTestCase
 
-MERGE_ASSET_MANIFEST = runpy.run_path(
+ASSET_MANIFEST_HELPERS = runpy.run_path(
 	str(Path(__file__).parents[2] / "docker" / "merge_asset_manifest.py")
-)["merge_asset_manifests"]
+)
+MERGE_ASSET_MANIFEST = ASSET_MANIFEST_HELPERS["merge_asset_manifests"]
+VALIDATE_ASSET_TARGETS = ASSET_MANIFEST_HELPERS["validate_asset_targets"]
+REQUIRED_RTL_KEYS = ASSET_MANIFEST_HELPERS["REQUIRED_RTL_KEYS"]
 
 
 class TestAssetManifest(FrappeTestCase):
@@ -41,7 +45,7 @@ class TestAssetManifest(FrappeTestCase):
 				"desk.bundle.css": "/assets/frappe/dist/css/desk.bundle.base.css",
 				"erpnext.bundle.css": "/assets/erpnext/dist/css/erpnext.bundle.base.css",
 			},
-			{"rtl_hrms.bundle.css": "/assets/hrms/dist/css/rtl_hrms.bundle.css"},
+			{"rtl_hrms.bundle.css": "/assets/hrms/dist/css-rtl/hrms.bundle.456.css"},
 		)
 		self.assertEqual(
 			merged["desk.bundle.css"], "/assets/frappe/dist/css/desk.bundle.base.css"
@@ -51,5 +55,32 @@ class TestAssetManifest(FrappeTestCase):
 			"/assets/erpnext/dist/css/erpnext.bundle.base.css",
 		)
 		self.assertEqual(
-			merged["rtl_hrms.bundle.css"], "/assets/hrms/dist/css/rtl_hrms.bundle.css"
+			merged["rtl_hrms.bundle.css"],
+			"/assets/hrms/dist/css-rtl/hrms.bundle.456.css",
 		)
+
+	def test_rtl_manifest_rejects_missing_core_entries(self):
+		with self.assertRaisesRegex(ValueError, "rtl_desk.bundle.css"):
+			MERGE_ASSET_MANIFEST(
+				{},
+				{"rtl_hrms.bundle.css": "/assets/hrms/dist/css/hrms.bundle.css"},
+				required_keys=REQUIRED_RTL_KEYS,
+			)
+
+	def test_rtl_manifest_requires_existing_hashed_files(self):
+		manifest = {
+			"rtl_desk.bundle.css": "/assets/frappe/dist/css-rtl/desk.bundle.123.css",
+			"rtl_report.bundle.css": "/assets/frappe/dist/css-rtl/report.bundle.123.css",
+			"rtl_erpnext.bundle.css": "/assets/erpnext/dist/css-rtl/erpnext.bundle.123.css",
+		}
+		with TemporaryDirectory() as temporary_directory:
+			asset_root = Path(temporary_directory)
+			for asset_url in manifest.values():
+				asset = asset_root / asset_url.removeprefix("/assets/")
+				asset.parent.mkdir(parents=True, exist_ok=True)
+				asset.write_text("/* built asset */", encoding="utf-8")
+
+			VALIDATE_ASSET_TARGETS(manifest, asset_root, REQUIRED_RTL_KEYS)
+			(asset_root / "frappe/dist/css-rtl/desk.bundle.123.css").unlink()
+			with self.assertRaisesRegex(ValueError, "rtl_desk.bundle.css"):
+				VALIDATE_ASSET_TARGETS(manifest, asset_root, REQUIRED_RTL_KEYS)

@@ -13,6 +13,28 @@ upstream commit. Keep Git credentials outside the build context. The final
 image contains the HRMS and Rahkaran source and their built assets, but no
 repository credentials.
 
+For an already assembled runtime, use the `assets-reindexed` target to refresh
+the asset manifests without recompiling Frappe, ERPNext, HRMS, or other apps.
+It uses Frappe's cached esbuild manifest generator to index the existing
+`public/dist` bundles, then fails the build if the Desk, Report, or ERPNext RTL
+manifest entry does not resolve to a file in the image. Keep the existing
+runtime as `BASE_IMAGE` and pin the app source revision:
+
+```sh
+docker buildx build --load \
+  --target assets-reindexed \
+  --build-arg BASE_IMAGE=<existing-runtime-image> \
+  --build-arg RAHKARAN_BRANCH=main \
+  --build-arg RAHKARAN_COMMIT=<commit> \
+  -f docker/Containerfile.runtime \
+  -t <runtime-image-with-refreshed-assets> .
+```
+
+Use the target only when the base runtime already contains the pinned Rahkaran
+app and its built assets. Build separate images from each environment's runtime
+when installed app revisions differ; this preserves those revisions while
+keeping site data and runtime services independent.
+
 Example:
 
 ```sh

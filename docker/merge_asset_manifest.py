@@ -4,6 +4,12 @@ import json
 import os
 from pathlib import Path
 
+REQUIRED_RTL_KEYS = (
+	"rtl_desk.bundle.css",
+	"rtl_report.bundle.css",
+	"rtl_erpnext.bundle.css",
+)
+
 
 def merge_asset_manifests(base_manifest, app_manifest, required_keys=()):
 	if not isinstance(base_manifest, dict) or not isinstance(app_manifest, dict):
@@ -34,6 +40,22 @@ def merge_manifest_file(base_path, app_path, required_keys=()):
 	return merged
 
 
+def validate_asset_targets(manifest, asset_root, required_keys):
+	asset_root = Path(asset_root).resolve()
+	for key in required_keys:
+		asset_url = manifest.get(key)
+		if not isinstance(asset_url, str) or not asset_url.startswith("/assets/"):
+			raise ValueError(f"Required Frappe asset has an invalid URL: {key}")
+
+		relative_path = Path(asset_url.removeprefix("/assets/"))
+		if relative_path.is_absolute() or ".." in relative_path.parts:
+			raise ValueError(f"Required Frappe asset has an unsafe path: {key}")
+
+		asset_path = (asset_root / relative_path).resolve()
+		if not asset_path.is_relative_to(asset_root) or not asset_path.is_file():
+			raise ValueError(f"Required Frappe asset file is missing: {key} -> {asset_url}")
+
+
 def main():
 	assets = Path("sites/assets")
 	merge_manifest_file(
@@ -43,10 +65,12 @@ def main():
 	)
 	# Frappe v17 loads this manifest independently for RTL bundles. Preserve the
 	# base runtime entries and merge bundles emitted by every app build as well.
-	merge_manifest_file(
+	rtl_manifest = merge_manifest_file(
 		Path("/tmp/rahkaran-build/base-assets-rtl.json"),
 		assets / "assets-rtl.json",
+		required_keys=REQUIRED_RTL_KEYS,
 	)
+	validate_asset_targets(rtl_manifest, assets, REQUIRED_RTL_KEYS)
 
 
 if __name__ == "__main__":

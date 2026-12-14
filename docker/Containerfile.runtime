@@ -1,6 +1,45 @@
 # Extend an existing, complete Frappe/ERPNext v17 runtime without rebuilding its
 # framework or replacing its installed applications.
 ARG BASE_IMAGE=base-image-required
+
+# Fast, app-preserving asset-manifest repair target for an already assembled
+# runtime. The cached Frappe builder indexes existing public/dist bundles and
+# does not rebuild framework, app, or frontend packages.
+FROM ${BASE_IMAGE} AS assets-reindexed
+
+ARG RAHKARAN_BRANCH=main
+ARG RAHKARAN_COMMIT
+
+USER frappe
+WORKDIR /home/frappe/frappe-bench
+
+RUN test -n "${RAHKARAN_COMMIT}" \
+    && git -C apps/frappe_rahkaran fetch --depth 1 origin "${RAHKARAN_BRANCH}" \
+    && git -C apps/frappe_rahkaran checkout --detach "${RAHKARAN_COMMIT}" \
+    && test "$(git -C apps/frappe_rahkaran rev-parse HEAD)" = "${RAHKARAN_COMMIT}"
+
+RUN mkdir -p /tmp/rahkaran-build \
+    && cp assets/assets.json /tmp/rahkaran-build/base-assets.json \
+    && if test -f assets/assets-rtl.json; then cp assets/assets-rtl.json /tmp/rahkaran-build/base-assets-rtl.json; fi
+
+COPY --chown=frappe:frappe docker/merge_asset_manifest.py /tmp/rahkaran-build/merge_asset_manifest.py
+
+RUN cd apps/frappe \
+    && PATH="/home/frappe/.nvm/current/bin:${PATH}" yarn --offline run production --using-cached \
+    && cd ../.. \
+    && test -d sites/assets \
+    && ./env/bin/python /tmp/rahkaran-build/merge_asset_manifest.py \
+    && cp -a sites/assets/. assets/ \
+    && rm -rf sites/assets \
+    && test -f assets/frappe_rahkaran/js/rahkaran_settings.js \
+    && test -f assets/assets.json \
+    && test -f assets/assets-rtl.json \
+    && rm -rf /tmp/rahkaran-build
+
+LABEL org.opencontainers.image.source="https://github.com/shahinesi/frappe-rahkaran" \
+      org.opencontainers.image.revision="${RAHKARAN_COMMIT}" \
+      io.shahinesi.asset-manifest.generator="frappe-esbuild-using-cached"
+
 FROM ${BASE_IMAGE}
 
 ARG HRMS_COMMIT
@@ -43,12 +82,15 @@ RUN grep -qxF hrms sites/apps.txt || printf 'hrms\n' >> sites/apps.txt
 # entrypoint when it links assets into the mounted sites volume.
 RUN mkdir -p /tmp/rahkaran-build \
     && cp assets/assets.json /tmp/rahkaran-build/base-assets.json \
-    && if test -f assets/assets-rtl.json; then cp assets/assets-rtl.json /tmp/rahkaran-build/base-assets-rtl.json; else printf '{}\n' > /tmp/rahkaran-build/base-assets-rtl.json; fi
+    && if test -f assets/assets-rtl.json; then cp assets/assets-rtl.json /tmp/rahkaran-build/base-assets-rtl.json; fi
 
 COPY --chown=frappe:frappe docker/merge_asset_manifest.py /tmp/rahkaran-build/merge_asset_manifest.py
 
 RUN bench build --app hrms \
     && bench build --app frappe_rahkaran \
+    && cd apps/frappe \
+    && PATH="/home/frappe/.nvm/current/bin:${PATH}" yarn --offline run production --using-cached \
+    && cd ../.. \
     && test -d sites/assets \
     && ./env/bin/python /tmp/rahkaran-build/merge_asset_manifest.py \
     && cp -a sites/assets/. assets/ \
