@@ -236,7 +236,10 @@ class TestOrganizationPersistence(FrappeTestCase):
                 "status": "Active",
             }
         ).insert(ignore_permissions=True)
-        user_before = frappe.db.get_value("User", manager_user.name, ["first_name", "roles"])
+        user_before = frappe.db.get_value("User", manager_user.name, "first_name")
+        roles_before = frappe.get_all(
+            "Has Role", filters={"parent": manager_user.name}, pluck="role"
+        )
 
         graph = build_organization_graph(
             [
@@ -314,9 +317,10 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertNotEqual(dept_a.name, dept_b.name)
         self.assertIn(f"unit-a-{self.token}", dept_a.department_name)
         self.assertIn(f"unit-b-{self.token}", dept_b.department_name)
+        self.assertEqual(frappe.db.get_value("User", manager_user.name, "first_name"), user_before)
         self.assertEqual(
-            frappe.db.get_value("User", manager_user.name, ["first_name", "roles"]),
-            user_before,
+            frappe.get_all("Has Role", filters={"parent": manager_user.name}, pluck="role"),
+            roles_before,
         )
 
         repeated = sync_standard_departments_and_designations(graph, self.company)
