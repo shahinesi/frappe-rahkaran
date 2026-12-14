@@ -654,12 +654,18 @@ def sync_employee_organization(graph, company, department_map, designation_map, 
         if not changed:
             result["employees_organization_unchanged"] += 1
             continue
+        # Frappe's db.set_value may add the ``modified`` timestamp to a dict
+        # passed as ``update``. Keep the requested organization fields separate
+        # so bookkeeping never treats that framework metadata as an org field.
+        changed_fields = tuple(changed)
         if not dry_run:
             frappe.db.savepoint(f"rahkaran_employee_org_{index}")
             try:
                 # Targeted standard-field update avoids Employee.on_update side effects
                 # that modify the linked User; account lifecycle is out of this sync phase.
-                frappe.db.set_value("Employee", employee_name, changed, update_modified=True)
+                frappe.db.set_value(
+                    "Employee", employee_name, dict(changed), update_modified=True
+                )
                 if "reports_to" in changed:
                     frappe.get_doc("Employee", employee_name).update_nsm_model()
             except Exception as exc:
@@ -676,7 +682,7 @@ def sync_employee_organization(graph, company, department_map, designation_map, 
                     )
                 )
                 continue
-        for fieldname in changed:
+        for fieldname in changed_fields:
             result[
                 f"{fieldname}_links_updated" if fieldname != "reports_to" else "reports_to_updated"
             ] += 1
