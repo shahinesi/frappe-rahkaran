@@ -1,0 +1,50 @@
+{
+  "doctype": "Workspace",
+  "name": "Rahkaran",
+  "label": "Rahkaran",
+  "title": "Rahkaran",
+  "module": "Rahkaran",
+  "app": "frappe_rahkaran",
+  "icon": "network",
+  "type": "Workspace",
+  "public": 1,
+  "standard": 1,
+  "is_hidden": 0,
+  "hide_custom": 0,
+  "for_user": "",
+  "roles": [{"role": "System Manager"}],
+  "content": "[{\"id\":\"rahkaran-employees\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Rahkaran Employees\",\"col\":3}},{\"id\":\"rahkaran-users\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Rahkaran Managed Users\",\"col\":3}},{\"id\":\"rahkaran-pending-users\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Rahkaran Pending Activation\",\"col\":3}},{\"id\":\"rahkaran-sync-errors\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Rahkaran Sync Runs with Errors\",\"col\":3}}]",
+  "number_cards": [
+    {"number_card_name": "Rahkaran Employees", "label": "Rahkaran Employees"},
+    {"number_card_name": "Rahkaran Managed Users", "label": "Rahkaran Managed Users"},
+    {"number_card_name": "Rahkaran Pending Activation", "label": "Rahkaran Pending Activation"},
+    {"number_card_name": "Rahkaran Sync Runs with Errors", "label": "Rahkaran Sync Runs with Errors"}
+  ],
+  "quick_lists": [
+    {
+      "document_type": "User",
+      "label": "Rahkaran Users Pending Activation",
+      "quick_list_filter": "{\"custom_rahkaran_managed\":1,\"enabled\":0,\"custom_rahkaran_disabled_by_sync\":0}"
+    },
+    {
+      "document_type": "Rahkaran Sync Log",
+      "label": "Recent Rahkaran Sync Runs",
+      "quick_list_filter": "{}"
+    }
+  ],
+  "links": [
+    {"type": "Card Break", "label": "Rahkaran Integration"},
+    {"type": "Link", "label": "Rahkaran Settings", "link_type": "DocType", "link_to": "Rahkaran Settings"},
+    {"type": "Link", "label": "Rahkaran Sync Log", "link_type": "DocType", "link_to": "Rahkaran Sync Log"},
+    {"type": "Card Break", "label": "Rahkaran Organization"},
+    {"type": "Link", "label": "Rahkaran Organization Node", "link_type": "DocType", "link_to": "Rahkaran Organization Node"}
+  ],
+  "charts": [],
+  "shortcuts": [],
+  "custom_blocks": [],
+  "sidebar_items": [
+    {"type": "Link", "label": "Rahkaran Settings", "link_type": "DocType", "link_to": "Rahkaran Settings", "child": 0, "indent": 0, "collapsible": 0, "keep_closed": 0, "open_in_new_tab": 0, "show_arrow": 0},
+    {"type": "Link", "label": "Rahkaran Sync Log", "link_type": "DocType", "link_to": "Rahkaran Sync Log", "child": 0, "indent": 0, "collapsible": 0, "keep_closed": 0, "open_in_new_tab": 0, "show_arrow": 0},
+    {"type": "Link", "label": "Rahkaran Organization Node", "link_type": "DocType", "link_to": "Rahkaran Organization Node", "child": 0, "indent": 0, "collapsible": 0, "keep_closed": 0, "open_in_new_tab": 0, "show_arrow": 0}
+  ]
+}

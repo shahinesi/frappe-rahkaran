@@ -1,6 +1,63 @@
 [
  {
   "doctype": "Custom Field",
+  "name": "User-custom_rahkaran_managed",
+  "dt": "User",
+  "fieldname": "custom_rahkaran_managed",
+  "label": "Managed by Rahkaran Integration",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "User-custom_rahkaran_disabled_by_sync",
+  "dt": "User",
+  "fieldname": "custom_rahkaran_disabled_by_sync",
+  "label": "Disabled by Rahkaran Integration",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "User-custom_rahkaran_mobile_managed",
+  "dt": "User",
+  "fieldname": "custom_rahkaran_mobile_managed",
+  "label": "Rahkaran Mobile Managed",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Department-custom_rahkaran_department_id",
+  "dt": "Department",
+  "fieldname": "custom_rahkaran_department_id",
+  "label": "Rahkaran Department ID",
+  "fieldtype": "Data",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1,
+  "search_index": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Designation-custom_rahkaran_designation_id",
+  "dt": "Designation",
+  "fieldname": "custom_rahkaran_designation_id",
+  "label": "Rahkaran Designation ID",
+  "fieldtype": "Data",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1,
+  "search_index": 1
+ },
+ {
+  "doctype": "Custom Field",
   "name": "Employee-custom_rahkaran_employee_id",
   "dt": "Employee",
   "fieldname": "custom_rahkaran_employee_id",
@@ -11,6 +68,17 @@
   "no_copy": 1,
   "hidden": 1,
   "search_index": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee-custom_rahkaran_mobile_managed",
+  "dt": "Employee",
+  "fieldname": "custom_rahkaran_mobile_managed",
+  "label": "Rahkaran Mobile Managed",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
  },
  {
   "doctype": "Custom Field",

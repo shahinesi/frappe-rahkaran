@@ -1,33 +1,276 @@
+import json
+from html.parser import HTMLParser
+
 import frappe
 from frappe import _
-from frappe.utils import cint
+from frappe.utils import cint, now_datetime
 
-from frappe_rahkaran.sync.connector import test_connection as _test_connection
+from frappe_rahkaran.auth.session_manager import get_session, invalidate
+from frappe_rahkaran.client.exceptions import AuthenticationError, ConnectionError, RahkaranError
+from frappe_rahkaran.rahkaran.doctype.rahkaran_settings.rahkaran_settings import (
+	reconcile_schedule,
+)
+from frappe_rahkaran.reporting.report_client import inspect_report
 from frappe_rahkaran.sync.service import run_sync
+
+
+class _PlainTextErrorParser(HTMLParser):
+	"""Drop markup from server error messages without rendering or fetching it."""
+
+	_BLOCK_TAGS = {"br", "div", "li", "p"}
+
+	def __init__(self):
+		super().__init__(convert_charrefs=True)
+		self.parts = []
+		self._ignored_depth = 0
+
+	def handle_starttag(self, tag, attrs):
+		if tag in {"script", "style", "iframe", "object"}:
+			self._ignored_depth += 1
+		elif not self._ignored_depth and tag in self._BLOCK_TAGS:
+			self.parts.append("\n")
+
+	def handle_endtag(self, tag):
+		if tag in {"script", "style", "iframe", "object"} and self._ignored_depth:
+			self._ignored_depth -= 1
+		elif not self._ignored_depth and tag in self._BLOCK_TAGS:
+			self.parts.append("\n")
+
+	def handle_data(self, data):
+		if not self._ignored_depth:
+			self.parts.append(data)
+
+
+def _plain_error_text(message):
+	parser = _PlainTextErrorParser()
+	parser.feed(str(message))
+	return " ".join(" ".join(parser.parts).split())
 
 
 def _require_manager():
 	frappe.only_for("System Manager")
 
 
-@frappe.whitelist()
-def test_connection():
+def _settings():
+	return frappe.get_single("Rahkaran Settings")
+
+
+def _safe_error(exc, settings=None):
+	"""Return a useful, credential-free error suitable for Frappe API responses."""
+	if isinstance(exc, (AuthenticationError, ConnectionError, RahkaranError)):
+		message = str(exc)
+	else:
+		message = _("Rahkaran operation failed. Review server logs for the safe error type.")
+	settings = settings or _settings()
+	secrets = [settings.get_password("password"), settings.username]
+	try:
+		from frappe_rahkaran.auth.session_manager import SESSION_KEY
+
+		session = frappe.cache().get_value(SESSION_KEY)
+		if session:
+			secrets.append(session.get("cookie"))
+	except Exception:
+		pass
+	for secret in secrets:
+		if secret:
+			message = message.replace(str(secret), "[redacted]")
+	return _plain_error_text(message)[:500]
+
+
+@frappe.whitelist(methods=["POST"])
+def status():
 	_require_manager()
-	settings = frappe.get_single("Rahkaran Settings")
-	column_count = _test_connection(settings)
-	return {"ok": True, "mapped_columns": column_count}
+	settings = _settings()
+	return {
+		"enabled": bool(settings.enabled),
+		"base_url": settings.base_url,
+		"connection_status": settings.connection_status,
+		"last_successful_login": settings.last_successful_login,
+		"session_expires_at": settings.session_expires_at,
+		"last_successful_api_request": settings.last_successful_api_request,
+		"last_sync_at": settings.last_sync_at,
+		"last_sync_status": settings.last_sync_status,
+		"last_error": _safe_error(
+			AuthenticationError(settings.last_error), settings
+		)
+		if settings.last_error
+		else "",
+	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
+def test_login():
+	_require_manager()
+	settings = _settings()
+	try:
+		session = get_session(force=True, allow_disabled=True)
+		return {"ok": True, "session_expires_at": session["expires_at"]}
+	except Exception as exc:
+		message = _safe_error(exc, settings)
+		settings.db_set(
+			{"connection_status": "Error", "last_error": message},
+			update_modified=False,
+		)
+		return {"ok": False, "error": message}
+
+
+@frappe.whitelist(methods=["POST"])
+def connect():
+	_require_manager()
+	settings = _settings()
+	settings.db_set("enabled", 1, update_modified=False)
+	settings.enabled = 1
+	invalidate()
+	try:
+		get_session(force=True)
+		reconcile_schedule(settings)
+		return {"ok": True}
+	except Exception as exc:
+		message = _safe_error(exc, settings)
+		settings.db_set(
+			{"enabled": 0, "connection_status": "Error", "last_error": message},
+			update_modified=False,
+		)
+		settings.enabled = 0
+		invalidate()
+		reconcile_schedule(settings)
+		return {"ok": False, "error": message}
+
+
+@frappe.whitelist(methods=["POST"])
+def disconnect():
+	_require_manager()
+	settings = _settings()
+	settings.db_set(
+		{"enabled": 0, "connection_status": "Not Connected", "session_expires_at": None},
+		update_modified=False,
+	)
+	settings.enabled = 0
+	invalidate()
+	reconcile_schedule(settings)
+	return {"ok": True}
+
+
+@frappe.whitelist(methods=["POST"])
+def test_connection():
+	"""Test the verified Rahkaran Login endpoint; no separate ping endpoint is documented."""
+	return test_login()
+
+
+@frappe.whitelist(methods=["POST"])
+def test_report(report_type):
+	_require_manager()
+	settings = _settings()
+	paths = {
+		"employee": settings.employee_report_path,
+		"organization": settings.organization_report_path,
+	}
+	if report_type not in paths or not paths[report_type]:
+		frappe.throw(_("Configure a report path before testing it."))
+	try:
+		sections = inspect_report(paths[report_type])
+		title_field = f"{report_type}_report_title"
+		status_field = f"{report_type}_report_status"
+		validated_field = f"{report_type}_report_validated_at"
+		contracts = {
+			"employee": {
+				"id", "employeeCode", "partyId", "fullName", "nationalId", "mobile",
+				"employeeStatus", "employeeStatusTitle", "statuteId", "statuteNumber",
+				"statuteStatus", "statuteStatusTitle", "applyDate", "expiryDate", "confirmDate",
+				"employmentTypeId", "employmentTypeTitle", "departmentId", "departmentTitle",
+				"jobId", "jobTitle", "postId", "postTitle",
+			},
+			"organization": {
+				"NodeKey", "ParentKey", "NodeType", "NodeTitle", "DepartmentCode",
+				"DepartmentTitle", "PostCode", "PostTitle", "EmployeeCode", "EmployeeName",
+				"PostGrade", "JobTitle", "JobClassTitle", "JobRank", "JobGroupTitle",
+				"JobGroupCode", "Mobile", "EmploymentDate", "CostCenterTitle",
+			},
+		}[report_type]
+		core_headers = {
+			"employee": {"id", "employeeCode", "fullName", "nationalId", "employeeStatusTitle"},
+			"organization": {"NodeKey", "ParentKey", "NodeType", "EmployeeCode", "EmploymentDate"},
+		}[report_type]
+		candidates = [
+			section
+			for section in sections
+			if core_headers <= {column["name"] for column in section["columns"]}
+		]
+		configured_title = (settings.get(title_field) or "").strip()
+		matching = [section for section in candidates if section["title"] == configured_title]
+		selected = candidates[0] if len(candidates) == 1 else (
+			matching[0] if len(matching) == 1 else None
+		)
+		if selected:
+			available = {column["name"] for column in selected["columns"]}
+			missing_columns = sorted(contracts - available)
+			mapping_field = f"{report_type}_field_mapping"
+			required_targets = {
+				"employee": {"employee_id", "full_name"},
+				"organization": {"employee_number", "date_of_joining"},
+			}[report_type]
+			try:
+				mapping = json.loads(settings.get(mapping_field) or "{}")
+				mapping_valid = (
+					isinstance(mapping, dict)
+					and required_targets <= set(mapping)
+					and set(mapping.values()) <= available
+				)
+			except (TypeError, ValueError):
+				mapping_valid = False
+			validation_status = (
+				"Incomplete" if not mapping_valid else "Changed" if missing_columns else "Verified"
+			)
+			settings.db_set(
+				{
+					title_field: selected["title"],
+					status_field: validation_status,
+					validated_field: now_datetime(),
+				},
+				update_modified=False,
+			)
+			settings.set(title_field, selected["title"])
+			settings.set(status_field, validation_status)
+		elif len(candidates) > 1:
+			settings.db_set(status_field, "Incomplete", update_modified=False)
+		elif sections and not candidates:
+			settings.db_set(status_field, "Changed", update_modified=False)
+		else:
+			settings.db_set(status_field, "Incomplete", update_modified=False)
+		return {
+			"ok": True,
+			"report_type": report_type,
+			"sections": sections,
+			"missing_columns": missing_columns if selected else [],
+		}
+	except Exception as exc:
+		message = _safe_error(exc, settings)
+		settings.db_set(
+			{"last_error": message, f"{report_type}_report_status": "Failed"}, update_modified=False
+		)
+		return {"ok": False, "report_type": report_type, "error": message}
+
+
+@frappe.whitelist(methods=["POST"])
+def inspect_employee_report():
+	return test_report("employee")
+
+
+@frappe.whitelist(methods=["POST"])
+def inspect_organization_report():
+	return test_report("organization")
+
+
+@frappe.whitelist(methods=["POST"])
 def sync(dry_run=0):
 	_require_manager()
-	return run_sync(dry_run=cint(dry_run))
+	return run_sync(dry_run=bool(cint(dry_run)))
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def retry_failed_sync(log_name, dry_run=0):
 	_require_manager()
 	log = frappe.get_doc("Rahkaran Sync Log", log_name)
 	if log.status != "Failed":
 		frappe.throw(_("Only a failed synchronization can be retried."))
-	return run_sync(dry_run=cint(dry_run), retry_of=log.name)
+	return run_sync(dry_run=bool(cint(dry_run)), retry_of=log.name)

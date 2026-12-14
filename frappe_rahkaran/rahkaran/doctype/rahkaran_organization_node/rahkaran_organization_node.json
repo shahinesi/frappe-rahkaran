@@ -1,0 +1,32 @@
+{
+ "doctype": "DocType",
+ "name": "Rahkaran Organization Node",
+ "module": "Rahkaran",
+ "autoname": "field:node_key",
+ "document_type": "Document",
+ "is_tree": 1,
+ "nsm_parent_field": "parent_node",
+ "field_order": ["node_key", "parent_key", "parent_node", "node_type", "node_title", "employee_code", "employee", "source_data", "last_seen_at", "is_group", "old_parent", "lft", "rgt"],
+ "fields": [
+  {"fieldname": "node_key", "fieldtype": "Data", "label": "Rahkaran Node Key", "reqd": 1, "unique": 1, "in_list_view": 1, "read_only": 1},
+  {"fieldname": "parent_key", "fieldtype": "Data", "label": "Rahkaran Parent Key", "read_only": 1},
+  {"fieldname": "parent_node", "fieldtype": "Link", "label": "Parent Node", "options": "Rahkaran Organization Node", "read_only": 1},
+  {"fieldname": "node_type", "fieldtype": "Data", "label": "Rahkaran Node Type", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "node_title", "fieldtype": "Data", "label": "Rahkaran Node Title", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "employee_code", "fieldtype": "Data", "label": "Rahkaran Employee Code", "read_only": 1},
+  {"fieldname": "employee", "fieldtype": "Link", "label": "Employee", "options": "Employee", "read_only": 1},
+  {"fieldname": "source_data", "fieldtype": "Code", "label": "Source Data", "options": "JSON", "read_only": 1},
+  {"fieldname": "last_seen_at", "fieldtype": "Datetime", "label": "Last Seen in Rahkaran Report", "read_only": 1},
+  {"default": "0", "fieldname": "is_group", "fieldtype": "Check", "label": "Is Group", "read_only": 1},
+  {"fieldname": "old_parent", "fieldtype": "Link", "label": "Old Parent", "options": "Rahkaran Organization Node", "read_only": 1, "hidden": 1},
+  {"fieldname": "lft", "fieldtype": "Int", "label": "Left", "read_only": 1, "hidden": 1},
+  {"fieldname": "rgt", "fieldtype": "Int", "label": "Right", "read_only": 1, "hidden": 1}
+ ],
+ "permissions": [{"role": "System Manager", "read": 1, "write": 1, "report": 1}],
+ "actions": [],
+ "allow_rename": 0,
+ "engine": "InnoDB",
+ "sort_field": "lft",
+ "sort_order": "ASC",
+ "track_changes": 0
+}
