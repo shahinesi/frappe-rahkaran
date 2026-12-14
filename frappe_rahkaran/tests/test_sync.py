@@ -1004,7 +1004,18 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             "title": "Org",
             "columns": [
                 {"name": name, "label": name}
-                for name in ("NodeKey", "ParentKey", "NodeType", "EmployeeCode", "HireDate")
+                for name in (
+                    "NodeKey",
+                    "ParentKey",
+                    "NodeType",
+                    "DepartmentCode",
+                    "DepartmentTitle",
+                    "PostCode",
+                    "PostTitle",
+                    "EmployeeCode",
+                    "JobTitle",
+                    "HireDate",
+                )
             ],
             "rows": [
                 {
@@ -1049,6 +1060,11 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                     "NodeType",
                     "EmployeeCode",
                     "EmployeeName",
+                    "DepartmentCode",
+                    "DepartmentTitle",
+                    "PostCode",
+                    "PostTitle",
+                    "JobTitle",
                     "EmploymentDate",
                 )
             ],

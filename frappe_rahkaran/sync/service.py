@@ -14,6 +14,8 @@ from frappe_rahkaran.sync.organization import (
     build_organization_graph,
     link_organization_employees,
     persist_organization_graph,
+    sync_employee_organization,
+    sync_standard_departments_and_designations,
 )
 
 EMPLOYEE_FIELDS = {
@@ -135,6 +137,10 @@ def _safe_source_value(field, value):
         "dateofjoining",
         "employmentdate",
         "nodetype",
+        "nodekey",
+        "parentkey",
+        "departmentcode",
+        "postcode",
     }
     if normalized not in safe_fields:
         return "[redacted]" if value not in (None, "") else ""
@@ -183,6 +189,28 @@ def _record_employee_issue(
             "action": _(action),
         }
     )
+
+
+def _organization_issue_details(issues):
+    details = []
+    for issue in issues:
+        values = {
+            "employee_number": issue.get("employee_code"),
+            "full_name": issue.get("employee_name"),
+        }
+        detail = issue.get("detail")
+        _record_employee_issue(
+            details,
+            values,
+            source="Organization Report",
+            stage=f"{issue['stage']} Sync",
+            field=issue["field"],
+            source_value=issue.get("source_value"),
+            reason=issue["reason"],
+            reason_detail=_safe_exception_detail(ValueError(detail), values) if detail else None,
+            action="Review the source and standard HR record, then rerun synchronization.",
+        )
+    return details
 
 
 def _record_user_issue(details, values, user_result, reason_detail=None):
@@ -1549,6 +1577,9 @@ def _sync_outcome_status(dry_run, records_read, employee_counts, organization, w
             "designations_updated",
             "organization_nodes_created",
             "organization_nodes_updated",
+            "department_links_updated",
+            "designation_links_updated",
+            "reports_to_updated",
         )
     )
     link_changes = organization.get("employee_links", {})
@@ -1587,7 +1618,17 @@ def _sync_organization(settings, dry_run):
     if len(rows) >= maximum:
         frappe.throw(_("The organization report reached its row limit and may be truncated."))
     columns = {column.get("name") for column in section["columns"] if isinstance(column, dict)}
-    required = {"NodeKey", "ParentKey", "NodeType", "EmployeeCode"}
+    required = {
+        "NodeKey",
+        "ParentKey",
+        "NodeType",
+        "DepartmentCode",
+        "DepartmentTitle",
+        "PostCode",
+        "PostTitle",
+        "EmployeeCode",
+        "JobTitle",
+    }
     missing = required - columns
     if missing:
         frappe.throw(
@@ -1611,6 +1652,9 @@ def _sync_organization(settings, dry_run):
     persistence = persist_organization_graph(
         graph, dry_run=dry_run, complete_snapshot=snapshot_complete
     )
+    standard = sync_standard_departments_and_designations(
+        graph, _setting(settings, "default_company"), dry_run=dry_run
+    )
     item_errors = []
     for parent_key in graph["missing_parents"]:
         _record_employee_issue(
@@ -1623,6 +1667,7 @@ def _sync_organization(settings, dry_run):
             reason="Organization node refers to a parent that is not in the report.",
             action="Review the organization hierarchy and rerun synchronization.",
         )
+    item_errors.extend(_organization_issue_details(standard["issues"]))
 
     # The hire-date source is selected by the configured mapping. The identity
     # join remains fixed to employeeCode ↔ EmployeeCode regardless of mapping.
@@ -1647,15 +1692,23 @@ def _sync_organization(settings, dry_run):
                 facts[code][target] = value
 
     return {
-        "departments_created": 0,
-        "departments_updated": 0,
-        "designations_created": 0,
-        "designations_updated": 0,
-        "organization_skipped": 0,
+        "departments_created": standard["departments_created"],
+        "departments_updated": standard["departments_updated"],
+        "departments_unchanged": standard["departments_unchanged"],
+        "designations_created": standard["designations_created"],
+        "designations_updated": standard["designations_updated"],
+        "designations_unchanged": standard["designations_unchanged"],
+        "department_links_updated": 0,
+        "designation_links_updated": 0,
+        "reports_to_updated": 0,
+        "employees_organization_unchanged": 0,
+        "organization_skipped": len(standard["issues"]),
         "employee_facts": facts,
         "ambiguous_employee_facts": ambiguous,
         "department_ids": set(),
         "designation_ids": set(),
+        "standard_department_map": standard["department_map"],
+        "standard_designation_map": standard["designation_map"],
         "item_errors": item_errors,
         "organization_conflicts": len(ambiguous),
         "organization_snapshot_complete": snapshot_complete,
@@ -1775,6 +1828,8 @@ def run_sync(dry_run=False, retry_of=None):
                 ],
                 "organization_conflicts": 1,
                 "organization_snapshot_complete": False,
+                "standard_department_map": {},
+                "standard_designation_map": {},
                 "warnings": [_("Organization report unavailable: {0}").format(_safe_error(exc))],
             }
         try:
@@ -1790,6 +1845,26 @@ def run_sync(dry_run=False, retry_of=None):
                     organization["organization_graph"],
                     dry_run=bool(dry_run),
                 )
+                employee_organization = sync_employee_organization(
+                    organization["organization_graph"],
+                    _setting(settings, "default_company"),
+                    organization.get("standard_department_map", {}),
+                    organization.get("standard_designation_map", {}),
+                    dry_run=bool(dry_run),
+                )
+                for fieldname in (
+                    "department_links_updated",
+                    "designation_links_updated",
+                    "reports_to_updated",
+                    "employees_organization_unchanged",
+                    "employees_organization_skipped",
+                ):
+                    organization[fieldname] = employee_organization[fieldname]
+                employee_org_errors = _organization_issue_details(employee_organization["issues"])
+                organization.setdefault("item_errors", []).extend(employee_org_errors)
+                organization["organization_skipped"] = organization.get(
+                    "organization_skipped", 0
+                ) + len(employee_org_errors)
         except Exception as exc:
             # Employee data is the required source; organization sync remains optional.
             raise exc
@@ -1803,8 +1878,21 @@ def run_sync(dry_run=False, retry_of=None):
             | set(organization.get("warnings", []))
             | set(schema_warnings)
         )
-        created = employee_counts["employees_created"] + employee_counts["users_created"]
-        updated = employee_counts["employees_updated"] + employee_counts["users_updated"]
+        created = (
+            employee_counts["employees_created"]
+            + employee_counts["users_created"]
+            + organization.get("departments_created", 0)
+            + organization.get("designations_created", 0)
+        )
+        updated = (
+            employee_counts["employees_updated"]
+            + employee_counts["users_updated"]
+            + organization.get("departments_updated", 0)
+            + organization.get("designations_updated", 0)
+            + organization.get("department_links_updated", 0)
+            + organization.get("designation_links_updated", 0)
+            + organization.get("reports_to_updated", 0)
+        )
         organization_links = organization.get("employee_links", {})
         organization_details = organization.get("item_errors", [])
         all_item_errors = employee_counts.get("item_errors", []) + organization_details
@@ -1846,6 +1934,13 @@ def run_sync(dry_run=False, retry_of=None):
             employees_missing_mobile=employee_counts.get("employees_missing_mobile", 0),
             employees_missing_national_id=employee_counts.get("employees_missing_national_id", 0),
             employees_missing_hire_date=employee_counts.get("employees_missing_hire_date", 0),
+            departments_created=organization.get("departments_created", 0),
+            departments_updated=organization.get("departments_updated", 0),
+            designations_created=organization.get("designations_created", 0),
+            designations_updated=organization.get("designations_updated", 0),
+            employee_departments_updated=organization.get("department_links_updated", 0),
+            employee_designations_updated=organization.get("designation_links_updated", 0),
+            employees_reports_to_updated=organization.get("reports_to_updated", 0),
             organization_conflicts=employee_counts.get("organization_conflicts", 0),
             organization_nodes_read=organization.get("organization_nodes_read", 0),
             organization_nodes_created=organization.get("organization_nodes_created", 0),
@@ -1898,6 +1993,8 @@ def run_sync(dry_run=False, retry_of=None):
                     "organization_graph",
                     "item_errors",
                     "employee_links",
+                    "standard_department_map",
+                    "standard_designation_map",
                 }
             },
             "warnings": warnings,

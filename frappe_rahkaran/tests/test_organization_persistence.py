@@ -11,6 +11,8 @@ from frappe_rahkaran.sync.organization_persistence import (
     DOCTYPE,
     link_organization_employees,
     persist_organization_graph,
+    sync_employee_organization,
+    sync_standard_departments_and_designations,
 )
 
 
@@ -176,31 +178,157 @@ class TestOrganizationPersistence(FrappeTestCase):
         )
         persist_organization_graph(old_snapshot)
         self.assertEqual(link_organization_employees(old_snapshot)["linked"], 1)
-        self.assertEqual(
-            frappe.db.get_value(DOCTYPE, occupant_name, "employee"), employee.name
-        )
+        self.assertEqual(frappe.db.get_value(DOCTYPE, occupant_name, "employee"), employee.name)
 
         current_snapshot = build_organization_graph(
             [{"NodeKey": f"unit-{self.token}", "ParentKey": "", "NodeType": "raw-unit"}]
         )
         persist_organization_graph(current_snapshot)
         self.assertEqual(link_organization_employees(current_snapshot)["linked"], 0)
-        self.assertEqual(
-            frappe.db.get_value(DOCTYPE, occupant_name, "employee"), employee.name
-        )
+        self.assertEqual(frappe.db.get_value(DOCTYPE, occupant_name, "employee"), employee.name)
 
-        dry_run = persist_organization_graph(
-            current_snapshot, dry_run=True, complete_snapshot=True
-        )
+        dry_run = persist_organization_graph(current_snapshot, dry_run=True, complete_snapshot=True)
         # A live Frappe site may already contain other linked organization
         # nodes; this test only requires that its own stale link is included.
         self.assertGreaterEqual(dry_run["stale_employee_links_cleared"], 1)
-        self.assertEqual(
-            frappe.db.get_value(DOCTYPE, occupant_name, "employee"), employee.name
-        )
+        self.assertEqual(frappe.db.get_value(DOCTYPE, occupant_name, "employee"), employee.name)
 
         complete_result = persist_organization_graph(current_snapshot, complete_snapshot=True)
         self.assertGreaterEqual(complete_result["stale_employee_links_cleared"], 1)
         self.assertFalse(frappe.db.get_value(DOCTYPE, occupant_name, "employee"))
         self.assertFalse(frappe.db.get_value(DOCTYPE, occupant_name, "employee"))
         self.assertTrue(frappe.db.exists(DOCTYPE, occupant_name))
+
+    def test_standard_hr_organization_is_idempotent_and_uses_exact_parent_keys(self):
+        manager_code = f"ORG-M-{self.token}"
+        employee_code = f"ORG-E-{self.token}"
+        manager_user = frappe.get_doc(
+            {
+                "doctype": "User",
+                "email": f"manager-{self.token}@example.test",
+                "first_name": "Preserve Manager User",
+                "user_type": "System User",
+                "enabled": 1,
+            }
+        ).insert(ignore_permissions=True)
+        manager = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Manager",
+                "employee_number": manager_code,
+                "company": self.company,
+                "gender": self.gender,
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+                "user_id": manager_user.name,
+            }
+        ).insert(ignore_permissions=True)
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Employee",
+                "employee_number": employee_code,
+                "company": self.company,
+                "gender": self.gender,
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+            }
+        ).insert(ignore_permissions=True)
+        user_before = frappe.db.get_value("User", manager_user.name, ["first_name", "roles"])
+
+        graph = build_organization_graph(
+            [
+                {
+                    "NodeKey": f"unit-a-{self.token}",
+                    "ParentKey": "",
+                    "NodeType": "واحد",
+                    "DepartmentCode": "001",
+                    "DepartmentTitle": "واحد تکراری",
+                },
+                {
+                    "NodeKey": f"unit-b-{self.token}",
+                    "ParentKey": "",
+                    "NodeType": "واحد",
+                    "DepartmentCode": "002",
+                    "DepartmentTitle": "واحد تکراری",
+                },
+                {
+                    "NodeKey": f"post-manager-{self.token}",
+                    "ParentKey": f"unit-a-{self.token}",
+                    "NodeType": "پست",
+                    "PostCode": "P1",
+                    "PostTitle": "پست مدیر",
+                },
+                {
+                    "NodeKey": f"post-employee-{self.token}",
+                    "ParentKey": f"post-manager-{self.token}",
+                    "NodeType": "پست",
+                    "PostCode": "P2",
+                    "PostTitle": "پست کارمند",
+                },
+                {
+                    "NodeKey": f"occupant-manager-{self.token}",
+                    "ParentKey": f"post-manager-{self.token}",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": manager_code,
+                    "EmployeeName": "مدیر آزمایشی",
+                    "DepartmentCode": "001",
+                    "JobTitle": "مدیر واقعی",
+                },
+                {
+                    "NodeKey": f"occupant-employee-{self.token}",
+                    "ParentKey": f"post-employee-{self.token}",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee_code,
+                    "EmployeeName": "کارمند آزمایشی",
+                    "DepartmentCode": "001",
+                    "JobTitle": "کارشناس واقعی",
+                },
+            ]
+        )
+
+        standard = sync_standard_departments_and_designations(graph, self.company)
+        applied = sync_employee_organization(
+            graph,
+            self.company,
+            standard["department_map"],
+            standard["designation_map"],
+        )
+        self.assertEqual(standard["departments_created"], 2)
+        self.assertEqual(standard["designations_created"], 2)
+        self.assertEqual(applied["department_links_updated"], 2)
+        self.assertEqual(applied["designation_links_updated"], 2)
+        self.assertEqual(applied["reports_to_updated"], 1)
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee.name, "department"),
+            standard["department_map"][f"unit-a-{self.token}"],
+        )
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee.name, "designation"), "کارشناس واقعی"
+        )
+        self.assertEqual(frappe.db.get_value("Employee", employee.name, "reports_to"), manager.name)
+        dept_a = frappe.get_doc("Department", standard["department_map"][f"unit-a-{self.token}"])
+        dept_b = frappe.get_doc("Department", standard["department_map"][f"unit-b-{self.token}"])
+        self.assertNotEqual(dept_a.name, dept_b.name)
+        self.assertIn(f"unit-a-{self.token}", dept_a.department_name)
+        self.assertIn(f"unit-b-{self.token}", dept_b.department_name)
+        self.assertEqual(
+            frappe.db.get_value("User", manager_user.name, ["first_name", "roles"]),
+            user_before,
+        )
+
+        repeated = sync_standard_departments_and_designations(graph, self.company)
+        reapplied = sync_employee_organization(
+            graph,
+            self.company,
+            repeated["department_map"],
+            repeated["designation_map"],
+        )
+        self.assertEqual(repeated["departments_created"], 0)
+        self.assertEqual(repeated["departments_updated"], 0)
+        self.assertEqual(repeated["designations_created"], 0)
+        self.assertEqual(reapplied["department_links_updated"], 0)
+        self.assertEqual(reapplied["designation_links_updated"], 0)
+        self.assertEqual(reapplied["reports_to_updated"], 0)

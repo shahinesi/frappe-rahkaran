@@ -140,3 +140,21 @@ def link_organization_employees(graph, dry_run=False):
     )
 
     return link(graph, dry_run=dry_run)
+
+
+def sync_standard_departments_and_designations(graph, company, dry_run=False):
+    """Upsert verified Rahkaran units and JobTitle values into standard HR doctypes."""
+    from frappe_rahkaran.sync.organization_persistence import (
+        sync_standard_departments_and_designations as sync_standard,
+    )
+
+    return sync_standard(graph, company, dry_run=dry_run)
+
+
+def sync_employee_organization(graph, company, department_map, designation_map, dry_run=False):
+    """Apply verified Department, Designation and manager links to existing Employees."""
+    from frappe_rahkaran.sync.organization_persistence import (
+        sync_employee_organization as sync_employees,
+    )
+
+    return sync_employees(graph, company, department_map, designation_map, dry_run=dry_run)
