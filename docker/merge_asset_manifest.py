@@ -42,6 +42,7 @@ def merge_manifest_file(base_path, app_path, required_keys=()):
 
 def validate_asset_targets(manifest, asset_root, required_keys):
 	asset_root = Path(asset_root).resolve()
+	apps_root = (asset_root.parent / "apps").resolve()
 	for key in required_keys:
 		asset_url = manifest.get(key)
 		if not isinstance(asset_url, str) or not asset_url.startswith("/assets/"):
@@ -52,7 +53,10 @@ def validate_asset_targets(manifest, asset_root, required_keys):
 			raise ValueError(f"Required Frappe asset has an unsafe path: {key}")
 
 		asset_path = (asset_root / relative_path).resolve()
-		if not asset_path.is_relative_to(asset_root) or not asset_path.is_file():
+		if not (
+			asset_path.is_relative_to(asset_root)
+			or asset_path.is_relative_to(apps_root)
+		) or not asset_path.is_file():
 			raise ValueError(f"Required Frappe asset file is missing: {key} -> {asset_url}")
 
 
