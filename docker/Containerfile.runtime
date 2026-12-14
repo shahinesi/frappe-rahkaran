@@ -72,9 +72,12 @@ RUN test -n "${HRMS_COMMIT}" \
     && test -n "${RAHKARAN_COMMIT}" \
     && test "$(tr -d '\r\n' </tmp/rahkaran-build/hrms-source-commit)" = "${HRMS_COMMIT}" \
     && env/bin/python -m pip install --no-deps --editable apps/hrms \
-    && bench get-app --skip-assets --branch "${RAHKARAN_BRANCH}" frappe_rahkaran "${RAHKARAN_REPOSITORY}" \
+    && git -C apps/frappe_rahkaran rev-parse --git-dir >/dev/null \
+    && git -C apps/frappe_rahkaran fetch --depth 1 "${RAHKARAN_REPOSITORY}" "${RAHKARAN_BRANCH}" \
+    && test "$(git -C apps/frappe_rahkaran rev-parse FETCH_HEAD)" = "${RAHKARAN_COMMIT}" \
     && git -C apps/frappe_rahkaran checkout --detach "${RAHKARAN_COMMIT}" \
     && test "$(git -C apps/frappe_rahkaran rev-parse HEAD)" = "${RAHKARAN_COMMIT}" \
+    && env/bin/python -m pip install --no-deps --editable apps/frappe_rahkaran \
     && rm -f /tmp/rahkaran-build/hrms-source-commit
 
 RUN grep -qxF hrms sites/apps.txt || printf 'hrms\n' >> sites/apps.txt
