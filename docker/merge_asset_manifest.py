@@ -40,9 +40,9 @@ def merge_manifest_file(base_path, app_path, required_keys=()):
 	return merged
 
 
-def validate_asset_targets(manifest, asset_root, required_keys):
+def validate_asset_targets(manifest, asset_root, required_keys, apps_root=None):
 	asset_root = Path(asset_root).resolve()
-	apps_root = (asset_root.parent / "apps").resolve()
+	apps_root = Path(apps_root).resolve() if apps_root else (asset_root.parent / "apps").resolve()
 	for key in required_keys:
 		asset_url = manifest.get(key)
 		if not isinstance(asset_url, str) or not asset_url.startswith("/assets/"):
@@ -74,8 +74,10 @@ def main():
 		assets / "assets-rtl.json",
 		required_keys=REQUIRED_RTL_KEYS,
 	)
-	validate_asset_targets(rtl_manifest, assets, REQUIRED_RTL_KEYS)
-	validate_asset_targets(rtl_manifest, Path("assets"), REQUIRED_RTL_KEYS)
+	# Site assets resolve through the bench-level apps directory; sites/apps is
+	# not a Frappe asset source directory.
+	validate_asset_targets(rtl_manifest, assets, REQUIRED_RTL_KEYS, Path("apps"))
+	validate_asset_targets(rtl_manifest, Path("assets"), REQUIRED_RTL_KEYS, Path("apps"))
 
 
 if __name__ == "__main__":
