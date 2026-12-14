@@ -845,6 +845,12 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
         changed = False
         if full_name and doc.full_name != full_name:
             doc.first_name = full_name
+            # Employee's standard update_user hook may split a full source name
+            # into first/middle/last fields. When the source provides only one
+            # full_name, clear those derived parts before applying it again so
+            # repeated syncs converge instead of appending stale name parts.
+            doc.middle_name = ""
+            doc.last_name = ""
             changed = True
         if doc.username != username:
             doc.username = username

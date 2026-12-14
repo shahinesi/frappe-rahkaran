@@ -385,6 +385,33 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertEqual(second["users_pending_activation"], 0)
         self.assertEqual(second["users_updated"], 0, f"User fields changed: {user_changes}")
 
+    def test_user_full_name_converges_after_employee_name_split(self):
+        user_name, created = _upsert_user(
+            self.national_id, "نام آزمایشی کامل", None, "Active", self.settings, False
+        )
+        self.assertEqual(created, "created")
+
+        user = frappe.get_doc("User", user_name)
+        user.first_name = "نام"
+        user.middle_name = "میانی"
+        user.last_name = "آزمایشی کامل"
+        user.save(ignore_permissions=True)
+
+        updated_name, updated = _upsert_user(
+            self.national_id, "نام آزمایشی کامل", None, "Active", self.settings, False
+        )
+        self.assertEqual(updated_name, user_name)
+        self.assertEqual(updated, "updated")
+        user = frappe.get_doc("User", user_name)
+        self.assertEqual(user.full_name, "نام آزمایشی کامل")
+        self.assertFalse(user.middle_name)
+        self.assertFalse(user.last_name)
+
+        _, repeated = _upsert_user(
+            self.national_id, "نام آزمایشی کامل", None, "Active", self.settings, False
+        )
+        self.assertEqual(repeated, "unchanged")
+
     def test_duplicate_source_mobile_does_not_block_user_creation(self):
         shared_mobile = f"09{uuid4().int % 10**9:09d}"
         owner_token = uuid4().hex
