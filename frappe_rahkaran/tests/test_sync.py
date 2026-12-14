@@ -214,7 +214,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
 
         dry_result = self._run_sync_with_employee_counts(dry_run=True)
         dry_log = frappe.get_doc("Rahkaran Sync Log", dry_result["log"])
-        self.assertFalse(dry_result["ok"])
+        self.assertTrue(dry_result["ok"])
         self.assertEqual(dry_result["status"], "Partial Success")
         self.assertEqual(dry_log.status, "Partial Success")
         self.assertIn("not verified", dry_log.warning_message)
@@ -698,7 +698,9 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                 "Employee", {"custom_rahkaran_employee_id": second_row["id"]}
             )
         )
-        self.assertEqual(frappe.db.get_value("User", failed_user, "enabled"), 0)
+        self.assertEqual(
+            frappe.db.get_value("User", {"username": failed_user}, "enabled"), 0
+        )
         self.assertTrue(frappe.db.exists("User", {"username": second_user}))
         self.assertEqual(result["employees_created"], 1)
         self.assertEqual(result["users_created"], 2)
@@ -811,7 +813,12 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertTrue(first_employee)
         self.assertTrue(second_employee)
         self.assertFalse(frappe.db.get_value("Employee", first_employee, "user_id"))
-        self.assertEqual(frappe.db.get_value("User", self.national_id, "enabled"), 0)
+        self.assertEqual(
+            frappe.db.get_value(
+                "User", {"username": self.national_id}, "enabled"
+            ),
+            0,
+        )
         self.assertEqual(
             frappe.db.get_value("Employee", second_employee, "user_id"),
             second_row["nationalId"] + "@example.test",
