@@ -6,6 +6,9 @@ from frappe_rahkaran.organization import (
 	ensure_employee_issue_role,
 	sync_existing_employee_issue_roles,
 )
+from frappe_rahkaran.rahkaran.doctype.rahkaran_settings.rahkaran_settings import (
+	reconcile_schedule,
+)
 
 EMPLOYEE_REPORT_DEFAULTS = {
 	"employee_id": "id",
@@ -100,6 +103,7 @@ def after_install():
 	ensure_settings_singleton()
 	ensure_office_profile_defaults()
 	sync_existing_employee_issue_roles()
+	reconcile_schedule()
 
 
 def after_migrate():
@@ -110,3 +114,4 @@ def after_migrate():
 	if frappe.db.exists("DocType", "Rahkaran Settings"):
 		ensure_settings_singleton()
 		ensure_office_profile_defaults()
+		reconcile_schedule(frappe.get_single("Rahkaran Settings"))
