@@ -71,6 +71,7 @@ def main():
 		required_keys=REQUIRED_RTL_KEYS,
 	)
 	validate_asset_targets(rtl_manifest, assets, REQUIRED_RTL_KEYS)
+	validate_asset_targets(rtl_manifest, Path("assets"), REQUIRED_RTL_KEYS)
 
 
 if __name__ == "__main__":
