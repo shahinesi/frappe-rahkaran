@@ -142,19 +142,56 @@ def link_organization_employees(graph, dry_run=False):
     return link(graph, dry_run=dry_run)
 
 
-def sync_standard_departments_and_designations(graph, company, dry_run=False):
+def sync_standard_departments_and_designations(
+    graph, company, dry_run=False, *, branch_cost_center_mapping=None
+):
     """Upsert verified Rahkaran units and JobTitle values into standard HR doctypes."""
     from frappe_rahkaran.sync.organization_persistence import (
         sync_standard_departments_and_designations as sync_standard,
     )
 
-    return sync_standard(graph, company, dry_run=dry_run)
+    return sync_standard(
+        graph,
+        company,
+        dry_run=dry_run,
+        branch_cost_center_mapping=branch_cost_center_mapping,
+    )
 
 
-def sync_employee_organization(graph, company, department_map, designation_map, dry_run=False):
-    """Apply verified Department, Designation and manager links to existing Employees."""
+def sync_employee_organization(
+    graph,
+    company,
+    department_map,
+    designation_map,
+    dry_run=False,
+    *,
+    employee_grade_map=None,
+    employee_group_map=None,
+    branch_map=None,
+    complete_snapshot=False,
+):
+    """Apply verified standard HR links to existing Employees."""
     from frappe_rahkaran.sync.organization_persistence import (
         sync_employee_organization as sync_employees,
     )
 
-    return sync_employees(graph, company, department_map, designation_map, dry_run=dry_run)
+    return sync_employees(
+        graph,
+        company,
+        department_map,
+        designation_map,
+        dry_run=dry_run,
+        employee_grade_map=employee_grade_map,
+        employee_group_map=employee_group_map,
+        branch_map=branch_map,
+        complete_snapshot=complete_snapshot,
+    )
+
+
+def sync_employment_types(rows, dry_run=False, **field_mapping):
+    """Upsert verified employment type values from the ActiveEmployees report."""
+    from frappe_rahkaran.sync.organization_persistence import (
+        sync_employment_types as sync_types,
+    )
+
+    return sync_types(rows, dry_run=dry_run, **field_mapping)

@@ -10,7 +10,7 @@
   "report_section", "employee_report_status", "employee_report_validated_at", "organization_report_status", "organization_report_validated_at",
   "schedule_section", "sync_enabled", "schedule_type", "daily_time", "interval_value", "interval_unit", "weekly_day", "monthly_day", "custom_cron", "timezone",
   "sync_status_section", "last_sync_at", "last_sync_status", "last_sync_error",
-  "advanced_section", "login_method", "employee_report_path", "employee_report_title", "organization_report_path", "organization_report_title", "timeout_seconds", "report_timeout_seconds", "session_ttl_minutes", "renew_before_seconds", "employee_field_mapping", "organization_field_mapping", "active_status_values", "inactive_status_values", "max_rows", "full_snapshot_verified", "organization_full_snapshot_verified", "approved_snapshot_row_count", "last_employee_snapshot_count", "activation_section", "smtp_verified", "send_welcome_email"
+  "advanced_section", "login_method", "employee_report_path", "employee_report_title", "organization_report_path", "organization_report_title", "timeout_seconds", "report_timeout_seconds", "session_ttl_minutes", "renew_before_seconds", "employee_field_mapping", "organization_field_mapping", "branch_cost_center_mapping", "active_status_values", "inactive_status_values", "max_rows", "full_snapshot_verified", "organization_full_snapshot_verified", "approved_snapshot_row_count", "last_employee_snapshot_count", "mapping_defaults_version", "activation_section", "smtp_verified", "send_welcome_email"
  ],
  "fields": [
   {"fieldname": "connection_section", "fieldtype": "Section Break", "label": "Rahkaran API Connection"},
@@ -40,6 +40,8 @@
   {"default": "Not Checked", "fieldname": "organization_report_status", "fieldtype": "Select", "label": "Organization Report Status", "options": "Not Checked\nVerified\nChanged\nFailed\nIncomplete", "read_only": 1},
   {"fieldname": "organization_report_validated_at", "fieldtype": "Datetime", "label": "Organization Report Last Validated", "read_only": 1},
   {"fieldname": "organization_field_mapping", "fieldtype": "Code", "label": "Organization Field Mapping (JSON)", "options": "JSON"},
+  {"fieldname": "branch_cost_center_mapping", "fieldtype": "Code", "label": "Store Branch Mapping by Cost Center (JSON)", "options": "JSON"},
+  {"fieldname": "mapping_defaults_version", "fieldtype": "Int", "label": "Mapping Defaults Version", "default": "0", "read_only": 1, "hidden": 1},
   {"default": "[\"فعال\"]", "fieldname": "active_status_values", "fieldtype": "Code", "label": "Active Status Values (JSON)", "options": "JSON"},
   {"default": "[]", "fieldname": "inactive_status_values", "fieldtype": "Code", "label": "Inactive Status Values (JSON)", "options": "JSON"},
   {"default": "20000", "fieldname": "max_rows", "fieldtype": "Int", "label": "Maximum Rows per Report"},

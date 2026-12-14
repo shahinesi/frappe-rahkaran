@@ -22,6 +22,11 @@ fixtures = [
                     "Designation-custom_rahkaran_designation_id",
                     "Employee-custom_rahkaran_employee_id",
                     "Employee-custom_rahkaran_mobile_managed",
+                    "Employee Grade-custom_rahkaran_job_group_code",
+                    "Employee Group-custom_rahkaran_job_class_title",
+                    "Employee Group-custom_rahkaran_job_group_code",
+                    "Employee Group Table-custom_rahkaran_managed",
+                    "Employment Type-custom_rahkaran_employment_type_id",
                     "Issue-custom_rahkaran_employee",
                 ],
             ]

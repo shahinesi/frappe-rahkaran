@@ -6,12 +6,16 @@ from uuid import uuid4
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from frappe_rahkaran.install import ensure_office_profile_defaults
 from frappe_rahkaran.sync.organization import build_organization_graph
 from frappe_rahkaran.sync.organization_persistence import (
     DOCTYPE,
+    _sync_branches,
+    _sync_employee_group_memberships,
     link_organization_employees,
     persist_organization_graph,
     sync_employee_organization,
+    sync_employment_types,
     sync_standard_departments_and_designations,
 )
 
@@ -30,6 +34,45 @@ class TestOrganizationPersistence(FrappeTestCase):
     def setUp(self):
         super().setUp()
         self.token = uuid4().hex
+
+    def test_profile_mapping_defaults_fill_gaps_without_overwriting_custom_values(self):
+        settings = frappe.get_single("Rahkaran Settings")
+        settings.db_set(
+            {
+                "employee_field_mapping": json.dumps({"employee_status": "employeeStatusTitle"}),
+                "organization_field_mapping": json.dumps(
+                    {"post_code": "ConfiguredPostCode", "employee_number": "EmployeeCode"}
+                ),
+                "branch_cost_center_mapping": json.dumps(
+                    {
+                        "custom-cost-center": {
+                            "branch": "Custom Store",
+                            "ancestor_department_codes": ["X"],
+                        }
+                    }
+                ),
+                "mapping_defaults_version": 0,
+            },
+            update_modified=False,
+        )
+
+        ensure_office_profile_defaults()
+
+        settings = frappe.get_single("Rahkaran Settings")
+        employee_mapping = json.loads(settings.employee_field_mapping)
+        organization_mapping = json.loads(settings.organization_field_mapping)
+        branch_mapping = json.loads(settings.branch_cost_center_mapping)
+        self.assertEqual(employee_mapping["employee_status"], "employeeStatusTitle")
+        self.assertEqual(employee_mapping["employee_id"], "id")
+        self.assertEqual(employee_mapping["employment_type_id"], "employmentTypeId")
+        self.assertEqual(organization_mapping["post_code"], "ConfiguredPostCode")
+        self.assertEqual(organization_mapping["post_title"], "PostTitle")
+        self.assertEqual(organization_mapping["employee_number"], "EmployeeCode")
+        self.assertEqual(organization_mapping["employee_grade_code"], "JobGroupCode")
+        self.assertEqual(organization_mapping["employee_group"], "JobClassTitle")
+        self.assertEqual(branch_mapping["custom-cost-center"]["branch"], "Custom Store")
+        self.assertIn("202108-فروش داخلی-سالن فروش فرش ساری", branch_mapping)
+        self.assertEqual(settings.mapping_defaults_version, 1)
 
     def _graph(self):
         return build_organization_graph(
@@ -336,3 +379,365 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertEqual(reapplied["department_links_updated"], 0)
         self.assertEqual(reapplied["designation_links_updated"], 0)
         self.assertEqual(reapplied["reports_to_updated"], 0)
+
+    def test_hr_references_use_job_group_and_job_class_not_post_grade(self):
+        manager_code = f"ORG-M-{self.token}"
+        employee_code = f"ORG-E-{self.token}"
+
+        def make_employee(code, name):
+            return frappe.get_doc(
+                {
+                    "doctype": "Employee",
+                    "first_name": name,
+                    "employee_number": code,
+                    "company": self.company,
+                    "gender": self.gender,
+                    "date_of_birth": "1990-01-01",
+                    "date_of_joining": "2020-01-01",
+                    "status": "Active",
+                }
+            ).insert(ignore_permissions=True)
+
+        manager = make_employee(manager_code, "مدیر")
+        employee = make_employee(employee_code, "کارمند")
+        graph = build_organization_graph(
+            [
+                {
+                    "NodeKey": f"unit-{self.token}",
+                    "ParentKey": "",
+                    "NodeType": "واحد",
+                    "DepartmentCode": f"D-{self.token}",
+                    "DepartmentTitle": f"واحد آزمون {self.token}",
+                },
+                {
+                    "NodeKey": f"post-manager-{self.token}",
+                    "ParentKey": f"unit-{self.token}",
+                    "NodeType": "پست",
+                    "PostCode": f"PM-{self.token}",
+                    "PostTitle": "مدیر واحد",
+                    "PostGrade": "Grade A",
+                },
+                {
+                    "NodeKey": f"post-vacant-{self.token}",
+                    "ParentKey": f"post-manager-{self.token}",
+                    "NodeType": "پست",
+                    "PostCode": f"PV-{self.token}",
+                    "PostTitle": "پست خالی",
+                },
+                {
+                    "NodeKey": f"post-employee-{self.token}",
+                    "ParentKey": f"post-vacant-{self.token}",
+                    "NodeType": "پست",
+                    "PostCode": f"PE-{self.token}",
+                    "PostTitle": "کارشناس واحد",
+                    "PostGrade": "Grade B",
+                },
+                {
+                    "NodeKey": f"occupant-manager-{self.token}",
+                    "ParentKey": f"post-manager-{self.token}",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": manager_code,
+                    "EmployeeName": "مدیر آزمایشی",
+                    "JobTitle": "مدیر",
+                    "PostGrade": "Grade A",
+                    "JobGroupCode": f"JG-{self.token}",
+                    "JobGroupTitle": f"گروه شغلی {self.token}",
+                    "JobClassTitle": f"رسته {self.token}",
+                },
+                {
+                    "NodeKey": f"occupant-employee-{self.token}",
+                    "ParentKey": f"post-employee-{self.token}",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee_code,
+                    "EmployeeName": "کارمند آزمایشی",
+                    "JobTitle": "کارشناس",
+                    "PostGrade": "Grade B",
+                    "JobGroupCode": f"JG-{self.token}",
+                    "JobGroupTitle": f"گروه شغلی {self.token}",
+                    "JobClassTitle": f"رسته {self.token}",
+                },
+            ]
+        )
+
+        persist_organization_graph(graph)
+        standard = sync_standard_departments_and_designations(graph, self.company)
+        applied = sync_employee_organization(
+            graph,
+            self.company,
+            standard["department_map"],
+            standard["designation_map"],
+            employee_grade_map=standard["employee_grade_map"],
+            employee_group_map=standard["employee_group_map"],
+            complete_snapshot=True,
+        )
+        self.assertEqual(standard["employee_grades_created"], 1)
+        self.assertEqual(standard["employee_groups_created"], 1)
+        self.assertEqual(applied["employee_grade_links_updated"], 2)
+        self.assertEqual(applied["employee_group_members_added"], 2)
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee.name, "grade"),
+            f"گروه شغلی {self.token}",
+        )
+        self.assertFalse(frappe.db.get_value("Employee", employee.name, "reports_to"))
+        group_name = standard["employee_group_map"][f"رسته {self.token}"]
+        members = frappe.get_all(
+            "Employee Group Table",
+            filters={"parent": group_name},
+            pluck="employee",
+        )
+        self.assertCountEqual(members, [manager.name, employee.name])
+        self.assertTrue(
+            frappe.db.get_value(DOCTYPE, f"occupant-employee-{self.token}", "node_title")
+        )
+
+        repeated_standard = sync_standard_departments_and_designations(graph, self.company)
+        repeated = sync_employee_organization(
+            graph,
+            self.company,
+            repeated_standard["department_map"],
+            repeated_standard["designation_map"],
+            employee_grade_map=repeated_standard["employee_grade_map"],
+            employee_group_map=repeated_standard["employee_group_map"],
+            complete_snapshot=True,
+        )
+        self.assertEqual(repeated_standard["employee_grades_created"], 0)
+        self.assertEqual(repeated_standard["employee_groups_created"], 0)
+        self.assertEqual(repeated["employee_grade_links_updated"], 0)
+        self.assertEqual(repeated["employee_group_members_added"], 0)
+
+    def test_employment_type_reference_is_safe_and_idempotent(self):
+        source_id = f"ET-{self.token}"
+        title = f"Employment type {self.token}"
+        rows = [
+            {
+                "employmentTypeId": source_id,
+                "employmentTypeTitle": title,
+                "employeeCode": f"E-{self.token}",
+                "fullName": "کارمند آزمایشی",
+            }
+        ]
+        planned = sync_employment_types(rows, dry_run=True)
+        self.assertEqual(planned["employment_types_created"], 1)
+        self.assertIn(title, planned["employment_type_names"])
+        self.assertFalse(frappe.db.exists("Employment Type", title))
+
+        created = sync_employment_types(rows)
+        self.assertEqual(created["employment_types_created"], 1)
+        self.assertEqual(
+            frappe.db.get_value("Employment Type", title, "custom_rahkaran_employment_type_id"),
+            source_id,
+        )
+        repeated = sync_employment_types(rows)
+        self.assertEqual(repeated["employment_types_created"], 0)
+        self.assertEqual(repeated["employment_types_updated"], 0)
+        self.assertEqual(repeated["employment_types_unchanged"], 1)
+
+    def test_group_membership_dry_run_counts_groups_created_in_same_sync(self):
+        employee_code = f"GROUP-{self.token}"
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Group Test",
+                "employee_number": employee_code,
+                "company": self.company,
+                "gender": self.gender,
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+            }
+        ).insert(ignore_permissions=True)
+        title = f"رسته آزمون {self.token}"
+        group_name = f"گروه آزمون {self.token}"
+
+        result = _sync_employee_group_memberships(
+            [
+                {
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee_code,
+                    "EmployeeName": employee.employee_name,
+                    "JobClassTitle": title,
+                }
+            ],
+            {employee_code: [employee]},
+            {title: group_name},
+            dry_run=True,
+        )
+
+        self.assertEqual(result["employee_group_members_added"], 1)
+        self.assertEqual(result["employee_group_members_unchanged"], 0)
+        self.assertFalse(frappe.db.exists("Employee Group", group_name))
+
+        frappe.get_doc(
+            {
+                "doctype": "Employee Group",
+                "employee_group_name": group_name,
+                "custom_rahkaran_job_class_title": title,
+            }
+        ).insert(ignore_permissions=True)
+        applied = _sync_employee_group_memberships(
+            [
+                {
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee_code,
+                    "EmployeeName": employee.employee_name,
+                    "JobClassTitle": title,
+                }
+            ],
+            {employee_code: [employee]},
+            {title: group_name},
+        )
+        self.assertEqual(applied["employee_group_members_added"], 1)
+        group = frappe.get_doc("Employee Group", group_name)
+        self.assertEqual(len(group.employee_list), 1)
+        self.assertEqual(group.employee_list[0].employee, employee.name)
+        self.assertTrue(group.employee_list[0].custom_rahkaran_managed)
+
+        repeated = _sync_employee_group_memberships(
+            [
+                {
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee_code,
+                    "EmployeeName": employee.employee_name,
+                    "JobClassTitle": title,
+                }
+            ],
+            {employee_code: [employee]},
+            {title: group_name},
+        )
+        self.assertEqual(repeated["employee_group_members_added"], 0)
+        self.assertEqual(repeated["employee_group_members_unchanged"], 1)
+
+    def test_store_branch_requires_cost_center_and_real_unit_ancestor(self):
+        employee_code = f"BRANCH-{self.token}"
+        wrong_employee_code = f"BRANCH-WRONG-{self.token}"
+        cost_center = f"CC-{self.token}"
+        branch_name = f"فروشگاه آزمون {self.token}"
+        department_code = f"UNIT-{self.token}"
+        wrong_department_code = f"OTHER-UNIT-{self.token}"
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Branch Test",
+                "employee_number": employee_code,
+                "company": self.company,
+                "gender": self.gender,
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+            }
+        ).insert(ignore_permissions=True)
+        wrong_employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Wrong Branch Test",
+                "employee_number": wrong_employee_code,
+                "company": self.company,
+                "gender": self.gender,
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+            }
+        ).insert(ignore_permissions=True)
+        graph = build_organization_graph(
+            [
+                {
+                    "NodeKey": f"root-{self.token}",
+                    "ParentKey": "",
+                    "NodeType": "واحد",
+                    "DepartmentTitle": f"ریشه {self.token}",
+                },
+                {
+                    "NodeKey": f"unit-{self.token}",
+                    "ParentKey": f"root-{self.token}",
+                    "NodeType": "واحد",
+                    "DepartmentCode": department_code,
+                    "DepartmentTitle": f"واحد فروش {self.token}",
+                },
+                {
+                    "NodeKey": f"wrong-unit-{self.token}",
+                    "ParentKey": f"root-{self.token}",
+                    "NodeType": "واحد",
+                    "DepartmentCode": wrong_department_code,
+                    "DepartmentTitle": f"واحد نامرتبط {self.token}",
+                },
+                {
+                    "NodeKey": f"post-{self.token}",
+                    "ParentKey": f"unit-{self.token}",
+                    "NodeType": "پست",
+                    "PostCode": f"POST-{self.token}",
+                    "PostTitle": f"پست فروش {self.token}",
+                },
+                {
+                    "NodeKey": f"occupant-{self.token}",
+                    "ParentKey": f"post-{self.token}",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee_code,
+                    "EmployeeName": "کارمند آزمایشی",
+                    "DepartmentCode": department_code,
+                    "JobTitle": f"فروشنده {self.token}",
+                    "CostCenterTitle": cost_center,
+                },
+                {
+                    "NodeKey": f"wrong-post-{self.token}",
+                    "ParentKey": f"wrong-unit-{self.token}",
+                    "NodeType": "پست",
+                    "PostCode": f"WRONG-POST-{self.token}",
+                    "PostTitle": f"پست نامرتبط {self.token}",
+                },
+                {
+                    "NodeKey": f"wrong-occupant-{self.token}",
+                    "ParentKey": f"wrong-post-{self.token}",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": wrong_employee_code,
+                    "EmployeeName": "کارمند نامرتبط آزمایشی",
+                    "DepartmentCode": wrong_department_code,
+                    "JobTitle": f"فروشنده {self.token}",
+                    "CostCenterTitle": cost_center,
+                },
+            ]
+        )
+        mapping = {
+            cost_center: {
+                "branch": branch_name,
+                "ancestor_department_codes": [department_code],
+            }
+        }
+        dry = _sync_branches(graph, mapping, dry_run=True)
+        self.assertEqual(dry["branches_created"], 1)
+        self.assertEqual(dry["branch_map"], {employee_code: branch_name})
+        self.assertFalse(frappe.db.exists("Branch", branch_name))
+
+        standard = sync_standard_departments_and_designations(
+            graph, self.company, branch_cost_center_mapping=mapping
+        )
+        self.assertEqual(standard["branches_created"], 1)
+        persisted = persist_organization_graph(graph)
+        self.assertEqual(persisted["created"], graph["node_count"])
+        persisted_post = frappe.get_doc(DOCTYPE, f"post-{self.token}")
+        post_source = json.loads(persisted_post.source_data)
+        self.assertEqual(post_source["PostCode"], f"POST-{self.token}")
+        self.assertEqual(post_source["PostTitle"], f"پست فروش {self.token}")
+        applied = sync_employee_organization(
+            graph,
+            self.company,
+            standard["department_map"],
+            standard["designation_map"],
+            branch_map=standard["branch_map"],
+        )
+        self.assertEqual(applied["branch_links_updated"], 1)
+        self.assertEqual(frappe.db.get_value("Employee", employee.name, "branch"), branch_name)
+        self.assertFalse(frappe.db.get_value("Employee", wrong_employee.name, "branch"))
+
+        wrong_path = {
+            cost_center: {
+                "branch": f"Wrong {branch_name}",
+                "ancestor_department_codes": [f"OTHER-{self.token}"],
+            }
+        }
+        rejected = _sync_branches(graph, wrong_path, dry_run=True)
+        self.assertFalse(rejected["branch_map"])
+        self.assertEqual(len(rejected["issues"]), 2)
+        self.assertEqual(
+            {issue["employee_code"] for issue in rejected["issues"]},
+            {employee_code, wrong_employee_code},
+        )

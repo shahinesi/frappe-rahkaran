@@ -51,12 +51,27 @@ def persist_organization_graph(graph, dry_run=False, *, complete_snapshot=False)
                 ensure_ascii=False,
                 separators=(",", ":"),
             )
+            display_title = _node_text(node.get("NodeTitle"))
+            if not display_title:
+                display_title = {
+                    "واحد": _node_text(node.get("DepartmentTitle")),
+                    "پست": _node_text(node.get("PostTitle")),
+                    "متصدی": _node_text(node.get("EmployeeName")),
+                }.get(node.get("NodeType"), "")
             values = {
                 "node_key": key,
                 "parent_key": parent_key,
                 "parent_node": parent_node,
                 "node_type": _optional_text(node.get("NodeType")),
-                "node_title": _optional_text(node.get("NodeTitle")),
+                "node_title": display_title or None,
+                "department_code": (
+                    _optional_text(node.get("DepartmentCode"))
+                    if node.get("NodeType") == "واحد"
+                    else None
+                ),
+                "post_code": (
+                    _optional_text(node.get("PostCode")) if node.get("NodeType") == "پست" else None
+                ),
                 # Preserve this as text. It is the only permitted cross-report join key.
                 "employee_code": _optional_text(node.get("EmployeeCode")),
                 "is_group": int(
@@ -162,7 +177,9 @@ def link_organization_employees(graph, dry_run=False):
     return result
 
 
-def sync_standard_departments_and_designations(graph, company, dry_run=False):
+def sync_standard_departments_and_designations(
+    graph, company, dry_run=False, *, branch_cost_center_mapping=None
+):
     """Upsert standard HR records using only verified node kinds and source keys."""
     from collections import Counter
 
@@ -178,6 +195,17 @@ def sync_standard_departments_and_designations(graph, company, dry_run=False):
         "designations_unchanged": 0,
         "department_map": {},
         "designation_map": {},
+        "employee_grade_map": {},
+        "employee_group_map": {},
+        "employee_groups_created": 0,
+        "employee_groups_updated": 0,
+        "employee_group_members_added": 0,
+        "employee_group_members_removed": 0,
+        "employee_grades_created": 0,
+        "employee_grades_updated": 0,
+        "branches_created": 0,
+        "branches_unchanged": 0,
+        "branch_map": {},
         "issues": [],
     }
     if not company or not frappe.db.exists("Company", company):
@@ -386,14 +414,632 @@ def sync_standard_departments_and_designations(graph, company, dry_run=False):
             )
 
     result["department_map"] = department_by_node
+    references = _sync_job_groups_and_employee_grades(graph, dry_run=dry_run)
+    for key in (
+        "employee_grade_map",
+        "employee_group_map",
+        "employee_groups_created",
+        "employee_groups_updated",
+        "employee_grades_created",
+        "employee_grades_updated",
+    ):
+        result[key] = references[key]
+    result["issues"].extend(references["issues"])
+    branches = _sync_branches(graph, branch_cost_center_mapping or {}, dry_run=dry_run)
+    result["branches_created"] = branches["branches_created"]
+    result["branches_unchanged"] = branches["branches_unchanged"]
+    result["branch_map"] = branches["branch_map"]
+    result["issues"].extend(branches["issues"])
     return result
 
 
-def sync_employee_organization(graph, company, department_map, designation_map, dry_run=False):
-    """Update only existing Employees' department, designation and verified manager links."""
+def _sync_job_groups_and_employee_grades(graph, *, dry_run=False):
+    """Upsert Employee Grade from JobGroup and Employee Group from JobClass."""
+    from collections import defaultdict
+
+    occupants = [node for node in graph["nodes"].values() if node.get("NodeType") == "متصدی"]
+    result = {
+        "employee_grade_map": {},
+        "employee_group_map": {},
+        "employee_groups_created": 0,
+        "employee_groups_updated": 0,
+        "employee_grades_created": 0,
+        "employee_grades_updated": 0,
+        "issues": [],
+    }
+
+    grades = defaultdict(set)
+    grade_examples = {}
+    groups = set()
+    group_examples = {}
+    for node in occupants:
+        employee_code = _node_text(node.get("EmployeeCode"))
+        employee_name = _node_text(node.get("EmployeeName"))
+        code = _source_label(node.get("JobGroupCode"))
+        title = _node_text(node.get("JobGroupTitle"))
+        if code or title:
+            if not code or not title:
+                result["issues"].append(
+                    _issue(
+                        "Employee Grade",
+                        "JobGroupCode/JobGroupTitle",
+                        code or title,
+                        employee_name,
+                        "Job group requires both a textual code and title.",
+                        personnel_code=employee_code,
+                    )
+                )
+            else:
+                grades[code].add(title)
+                grade_examples.setdefault(code, (employee_code, employee_name))
+
+        group_title = _node_text(node.get("JobClassTitle"))
+        if group_title:
+            groups.add(group_title)
+            group_examples.setdefault(group_title, (employee_code, employee_name))
+
+    grade_field = "custom_rahkaran_job_group_code"
+    if not frappe.get_meta("Employee Grade").has_field(grade_field):
+        if grades:
+            result["issues"].append(
+                _issue(
+                    "Employee Grade",
+                    grade_field,
+                    "",
+                    "",
+                    "The Rahkaran JobGroup identifier field is not installed on Employee Grade.",
+                )
+            )
+    else:
+        for index, (code, titles) in enumerate(sorted(grades.items())):
+            example_code, example_name = grade_examples[code]
+            if len(titles) != 1:
+                result["issues"].append(
+                    _issue(
+                        "Employee Grade",
+                        "JobGroupTitle",
+                        code,
+                        example_name,
+                        "One JobGroupCode maps to conflicting JobGroupTitle values.",
+                        personnel_code=example_code,
+                    )
+                )
+                continue
+            title = next(iter(titles))
+            if len(title) > 140:
+                result["issues"].append(
+                    _issue(
+                        "Employee Grade",
+                        "JobGroupTitle",
+                        code,
+                        example_name,
+                        "JobGroupTitle exceeds the standard Employee Grade name limit.",
+                        personnel_code=example_code,
+                    )
+                )
+                continue
+            try:
+                matches = frappe.get_all(
+                    "Employee Grade", filters={grade_field: code}, pluck="name", limit=2
+                )
+                if len(matches) > 1:
+                    raise ValueError(_("More than one Employee Grade uses this JobGroupCode."))
+                name = matches[0] if matches else None
+                if not name and frappe.db.exists("Employee Grade", title):
+                    existing_code = frappe.db.get_value("Employee Grade", title, grade_field)
+                    if existing_code and existing_code != code:
+                        raise ValueError(
+                            _("The Employee Grade title is bound to another JobGroupCode.")
+                        )
+                    name = title
+                if name:
+                    doc = frappe.get_doc("Employee Grade", name)
+                    changed = doc.name != title or doc.get(grade_field) != code
+                    if changed and not dry_run:
+                        savepoint = f"rahkaran_employee_grade_{index}"
+                        frappe.db.savepoint(savepoint)
+                        try:
+                            if doc.name != title:
+                                if frappe.db.exists("Employee Grade", title):
+                                    raise ValueError(
+                                        _("The target Employee Grade name already exists.")
+                                    )
+                                new_name = frappe.rename_doc(
+                                    "Employee Grade",
+                                    doc.name,
+                                    title,
+                                    force=True,
+                                    ignore_permissions=True,
+                                )
+                                doc = frappe.get_doc("Employee Grade", new_name)
+                            doc.set(grade_field, code)
+                            doc.save(ignore_permissions=True)
+                        except Exception:
+                            frappe.db.rollback(save_point=savepoint)
+                            raise
+                    result["employee_grade_map"][code] = (
+                        title if dry_run else (title if changed else name)
+                    )
+                    if changed:
+                        result["employee_grades_updated"] += 1
+                else:
+                    if not dry_run:
+                        savepoint = f"rahkaran_employee_grade_{index}"
+                        frappe.db.savepoint(savepoint)
+                        try:
+                            frappe.get_doc(
+                                {
+                                    "doctype": "Employee Grade",
+                                    "name": title,
+                                    grade_field: code,
+                                }
+                            ).insert(ignore_permissions=True)
+                        except Exception:
+                            frappe.db.rollback(save_point=savepoint)
+                            raise
+                    result["employee_grade_map"][code] = title
+                    result["employee_grades_created"] += 1
+            except Exception as exc:
+                result["issues"].append(
+                    _issue(
+                        "Employee Grade",
+                        "JobGroupCode/JobGroupTitle",
+                        code,
+                        example_name,
+                        "ERPNext rejected the Employee Grade update.",
+                        str(exc),
+                        personnel_code=example_code,
+                    )
+                )
+
+    group_field = "custom_rahkaran_job_class_title"
+    if not frappe.get_meta("Employee Group").has_field(group_field):
+        if groups:
+            result["issues"].append(
+                _issue(
+                    "Employee Group",
+                    group_field,
+                    "",
+                    "",
+                    "The Rahkaran occupational category field is not installed on Employee Group.",
+                )
+            )
+    else:
+        for index, title in enumerate(sorted(groups)):
+            example_code, example_name = group_examples[title]
+            if len(title) > 140:
+                result["issues"].append(
+                    _issue(
+                        "Employee Group",
+                        "JobClassTitle",
+                        title,
+                        example_name,
+                        "JobClassTitle exceeds the standard Employee Group name limit.",
+                        personnel_code=example_code,
+                    )
+                )
+                continue
+            try:
+                matches = frappe.get_all(
+                    "Employee Group", filters={group_field: title}, pluck="name", limit=2
+                )
+                if len(matches) > 1:
+                    raise ValueError(_("More than one Employee Group uses this JobClassTitle."))
+                name = matches[0] if matches else None
+                if not name:
+                    name = frappe.db.get_value(
+                        "Employee Group", {"employee_group_name": title}, "name"
+                    )
+                if name:
+                    doc = frappe.get_doc("Employee Group", name)
+                    existing_source = doc.get(group_field)
+                    if existing_source and existing_source != title:
+                        raise ValueError(
+                            _("The Employee Group is bound to another source category.")
+                        )
+                    changed = not existing_source
+                    if changed and not dry_run:
+                        savepoint = f"rahkaran_employee_group_{index}"
+                        frappe.db.savepoint(savepoint)
+                        try:
+                            doc.set(group_field, title)
+                            doc.save(ignore_permissions=True)
+                        except Exception:
+                            frappe.db.rollback(save_point=savepoint)
+                            raise
+                    result["employee_group_map"][title] = name
+                    if changed:
+                        result["employee_groups_updated"] += 1
+                else:
+                    if not dry_run:
+                        savepoint = f"rahkaran_employee_group_{index}"
+                        frappe.db.savepoint(savepoint)
+                        try:
+                            doc = frappe.get_doc(
+                                {
+                                    "doctype": "Employee Group",
+                                    "employee_group_name": title,
+                                    group_field: title,
+                                }
+                            ).insert(ignore_permissions=True)
+                            name = doc.name
+                        except Exception:
+                            frappe.db.rollback(save_point=savepoint)
+                            raise
+                    else:
+                        name = title
+                    result["employee_group_map"][title] = name
+                    result["employee_groups_created"] += 1
+            except Exception as exc:
+                result["issues"].append(
+                    _issue(
+                        "Employee Group",
+                        "JobClassTitle",
+                        title,
+                        example_name,
+                        "ERPNext rejected the Employee Group update.",
+                        str(exc),
+                        personnel_code=example_code,
+                    )
+                )
+    return result
+
+
+def _sync_branches(graph, mapping, *, dry_run=False):
+    """Create configured retail Branch records and resolve each occupant by its path."""
+    result = {"branches_created": 0, "branches_unchanged": 0, "branch_map": {}, "issues": []}
+    if not mapping:
+        return result
+    nodes = graph["nodes"]
+    eligible = {}
+    employee_candidates = {}
+    blocked_employees = set()
+    for node in nodes.values():
+        if node.get("NodeType") != "متصدی":
+            continue
+        cost_center = _node_text(node.get("CostCenterTitle"))
+        config = mapping.get(cost_center)
+        if not config:
+            continue
+        employee_code = _node_text(node.get("EmployeeCode"))
+        employee_name = _node_text(node.get("EmployeeName"))
+        if not employee_code:
+            result["issues"].append(
+                _issue(
+                    "Branch",
+                    "EmployeeCode",
+                    cost_center,
+                    employee_name,
+                    "A mapped store cost center cannot be assigned without a textual EmployeeCode.",
+                )
+            )
+            continue
+        branch = _node_text(config.get("branch")) if isinstance(config, dict) else ""
+        required_codes = (
+            config.get("ancestor_department_codes") if isinstance(config, dict) else None
+        )
+        if not branch or not isinstance(required_codes, list) or not required_codes:
+            blocked_employees.add(employee_code)
+            result["issues"].append(
+                _issue(
+                    "Branch",
+                    "branch_cost_center_mapping",
+                    cost_center,
+                    employee_name,
+                    "Store mapping must include a Branch and at least one allowed ancestor "
+                    "DepartmentCode.",
+                    personnel_code=employee_code,
+                )
+            )
+            continue
+        ancestor_codes = set()
+        parent = node.get("ParentKey")
+        seen = set()
+        while parent and parent in nodes and parent not in seen:
+            seen.add(parent)
+            ancestor = nodes[parent]
+            if ancestor.get("NodeType") == "واحد":
+                code = _source_label(ancestor.get("DepartmentCode"))
+                if code:
+                    ancestor_codes.add(code)
+            parent = ancestor.get("ParentKey")
+        if not ancestor_codes.intersection({str(code).strip() for code in required_codes}):
+            blocked_employees.add(employee_code)
+            result["issues"].append(
+                _issue(
+                    "Branch",
+                    "CostCenterTitle/DepartmentCode",
+                    cost_center,
+                    employee_name,
+                    "CostCenterTitle maps to a store, but the employee's unit ancestors do not "
+                    "match the configured store hierarchy.",
+                    personnel_code=employee_code,
+                )
+            )
+            continue
+        eligible.setdefault(cost_center, set()).add(branch)
+        employee_candidates.setdefault(employee_code, set()).add(branch)
+
+    requested_branches = {branch for values in eligible.values() for branch in values}
+    for cost_center, names in eligible.items():
+        if len(names) != 1:
+            result["issues"].append(
+                _issue(
+                    "Branch",
+                    "CostCenterTitle",
+                    cost_center,
+                    "",
+                    "One cost center maps to conflicting Branch records.",
+                )
+            )
+            for node in nodes.values():
+                if (
+                    node.get("NodeType") == "متصدی"
+                    and _node_text(node.get("CostCenterTitle")) == cost_center
+                ):
+                    code = _node_text(node.get("EmployeeCode"))
+                    if code:
+                        blocked_employees.add(code)
+
+    if requested_branches and not frappe.db.exists("DocType", "Branch"):
+        result["issues"].append(
+            _issue(
+                "Branch", "Branch", "", "", "The standard ERPNext Branch DocType is unavailable."
+            )
+        )
+        return result
+    for index, branch in enumerate(sorted(requested_branches)):
+        try:
+            if frappe.db.exists("Branch", branch):
+                result["branches_unchanged"] += 1
+            elif dry_run:
+                result["branches_created"] += 1
+            else:
+                savepoint = f"rahkaran_branch_{index}"
+                frappe.db.savepoint(savepoint)
+                try:
+                    frappe.get_doc({"doctype": "Branch", "branch": branch}).insert(
+                        ignore_permissions=True
+                    )
+                except Exception:
+                    frappe.db.rollback(save_point=savepoint)
+                    raise
+                result["branches_created"] += 1
+        except Exception as exc:
+            result["issues"].append(
+                _issue(
+                    "Branch", "branch", branch, "", "ERPNext rejected the Branch update.", str(exc)
+                )
+            )
+    for cost_center, names in eligible.items():
+        if len(names) == 1:
+            branch = next(iter(names))
+            if frappe.db.exists("Branch", branch) or dry_run:
+                for employee_code, candidates in employee_candidates.items():
+                    if branch in candidates and employee_code not in blocked_employees:
+                        if len(candidates) == 1:
+                            result["branch_map"][employee_code] = branch
+                        else:
+                            blocked_employees.add(employee_code)
+                            result["branch_map"].pop(employee_code, None)
+                            result["issues"].append(
+                                _issue(
+                                    "Branch",
+                                    "CostCenterTitle",
+                                    cost_center,
+                                    "",
+                                    "The employee has source posts in more than one configured "
+                                    "store.",
+                                    personnel_code=employee_code,
+                                )
+                            )
+    return result
+
+
+def _source_label(value):
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
+def sync_employment_types(
+    rows,
+    dry_run=False,
+    *,
+    id_field="employmentTypeId",
+    title_field="employmentTypeTitle",
+    employee_code_field="employeeCode",
+    employee_name_field="fullName",
+):
+    """Upsert standard Employment Type records from configurable report fields."""
+    from collections import defaultdict
+
+    result = {
+        "employment_types_created": 0,
+        "employment_types_updated": 0,
+        "employment_types_unchanged": 0,
+        "employment_type_names": set(),
+        "issues": [],
+    }
+    by_id = defaultdict(set)
+    by_title = defaultdict(set)
+    examples = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        external_id = _source_label(row.get(id_field))
+        title = _node_text(row.get(title_field))
+        if not external_id and not title:
+            continue
+        code = _node_text(row.get(employee_code_field))
+        name = _node_text(row.get(employee_name_field))
+        examples.setdefault((external_id, title), (code, name))
+        if external_id and title:
+            by_id[external_id].add(title)
+            by_title[title].add(external_id)
+        else:
+            result["issues"].append(
+                {
+                    "field": f"{id_field}/{title_field}",
+                    "source_value": external_id or title,
+                    "employee_code": code,
+                    "employee_name": name,
+                    "reason": _("Employment type requires both a source identifier and a title."),
+                }
+            )
+
+    if not frappe.get_meta("Employment Type").has_field("custom_rahkaran_employment_type_id"):
+        if by_id:
+            result["issues"].append(
+                {
+                    "field": "custom_rahkaran_employment_type_id",
+                    "source_value": "",
+                    "employee_code": "",
+                    "employee_name": "",
+                    "reason": _("The Rahkaran Employment Type identifier field is not installed."),
+                }
+            )
+        return result
+
+    for index, (external_id, titles) in enumerate(sorted(by_id.items())):
+        first_title = next(iter(titles))
+        code, name = examples[(external_id, first_title)]
+        if len(titles) != 1 or len(by_title[first_title]) > 1:
+            result["issues"].append(
+                {
+                    "field": title_field if len(titles) != 1 else id_field,
+                    "source_value": external_id,
+                    "employee_code": code,
+                    "employee_name": name,
+                    "reason": _("Employment type identifiers and titles do not map one-to-one."),
+                }
+            )
+            continue
+        if len(first_title) > 140:
+            result["issues"].append(
+                {
+                    "field": title_field,
+                    "source_value": external_id,
+                    "employee_code": code,
+                    "employee_name": name,
+                    "reason": _("The employment type title exceeds the standard name limit."),
+                }
+            )
+            continue
+        try:
+            matches = frappe.get_all(
+                "Employment Type",
+                filters={"custom_rahkaran_employment_type_id": external_id},
+                fields=["name", "employee_type_name"],
+                limit=2,
+            )
+            if len(matches) > 1:
+                raise ValueError(_("More than one Employment Type uses this source identifier."))
+            name_by_id = matches[0].name if matches else None
+            exact = frappe.db.get_value(
+                "Employment Type", {"employee_type_name": first_title}, "name"
+            )
+            if exact and exact != name_by_id:
+                exact_id = frappe.db.get_value(
+                    "Employment Type", exact, "custom_rahkaran_employment_type_id"
+                )
+                if exact_id and exact_id != external_id:
+                    raise ValueError(
+                        _("The Employment Type title is bound to another source identifier.")
+                    )
+                if not name_by_id:
+                    name_by_id = exact
+            changed = False
+            if name_by_id:
+                doc = frappe.get_doc("Employment Type", name_by_id)
+                changed = (
+                    doc.employee_type_name != first_title
+                    or doc.custom_rahkaran_employment_type_id != external_id
+                )
+                if changed and not dry_run:
+                    savepoint = f"rahkaran_employment_type_{index}"
+                    frappe.db.savepoint(savepoint)
+                    try:
+                        if doc.employee_type_name != first_title:
+                            if frappe.db.exists("Employment Type", first_title):
+                                raise ValueError(
+                                    _("The target Employment Type name already exists.")
+                                )
+                            new_name = frappe.rename_doc(
+                                "Employment Type",
+                                doc.name,
+                                first_title,
+                                force=True,
+                                ignore_permissions=True,
+                            )
+                            doc = frappe.get_doc("Employment Type", new_name)
+                        doc.employee_type_name = first_title
+                        doc.custom_rahkaran_employment_type_id = external_id
+                        doc.save(ignore_permissions=True)
+                    except Exception:
+                        frappe.db.rollback(save_point=savepoint)
+                        raise
+                result["employment_type_names"].add(first_title if dry_run else doc.name)
+                result["employment_types_updated" if changed else "employment_types_unchanged"] += 1
+            else:
+                if not dry_run:
+                    savepoint = f"rahkaran_employment_type_{index}"
+                    frappe.db.savepoint(savepoint)
+                    try:
+                        doc = frappe.get_doc(
+                            {
+                                "doctype": "Employment Type",
+                                "employee_type_name": first_title,
+                                "custom_rahkaran_employment_type_id": external_id,
+                            }
+                        ).insert(ignore_permissions=True)
+                    except Exception:
+                        frappe.db.rollback(save_point=savepoint)
+                        raise
+                    result["employment_type_names"].add(doc.name)
+                else:
+                    result["employment_type_names"].add(first_title)
+                result["employment_types_created"] += 1
+        except Exception as exc:
+            result["issues"].append(
+                {
+                    "field": f"{id_field}/{title_field}",
+                    "source_value": external_id,
+                    "employee_code": code,
+                    "employee_name": name,
+                    "reason": _("ERPNext rejected the Employment Type update."),
+                    "detail": str(exc),
+                }
+            )
+    return result
+
+
+def sync_employee_organization(
+    graph,
+    company,
+    department_map,
+    designation_map,
+    dry_run=False,
+    *,
+    employee_grade_map=None,
+    employee_group_map=None,
+    branch_map=None,
+    complete_snapshot=False,
+):
+    """Update existing Employees' HR references from validated source rows."""
+    employee_grade_map = employee_grade_map or {}
+    employee_group_map = employee_group_map or {}
+    branch_map = branch_map or {}
     result = {
         "department_links_updated": 0,
         "designation_links_updated": 0,
+        "branch_links_updated": 0,
+        "employee_grade_links_updated": 0,
+        "employee_group_members_added": 0,
+        "employee_group_members_removed": 0,
+        "employee_group_members_unchanged": 0,
         "reports_to_updated": 0,
         "employees_organization_unchanged": 0,
         "employees_organization_skipped": 0,
@@ -416,6 +1062,8 @@ def sync_employee_organization(graph, company, department_map, designation_map, 
                 "employee_number",
                 "department",
                 "designation",
+                "branch",
+                "grade",
                 "reports_to",
                 "employee_name",
             ],
@@ -462,7 +1110,13 @@ def sync_employee_organization(graph, company, department_map, designation_map, 
         if not row_name:
             row_name = employee.employee_name
 
-        candidate = {"department": None, "designation": None, "reports_to": None}
+        candidate = {
+            "department": None,
+            "designation": None,
+            "branch": None,
+            "grade": None,
+            "reports_to": None,
+        }
         parent_key = node.get("ParentKey")
         post = nodes.get(parent_key)
         department_node = None
@@ -547,6 +1201,24 @@ def sync_employee_organization(graph, company, department_map, designation_map, 
                 )
             )
 
+        group_code = _source_label(node.get("JobGroupCode"))
+        if group_code and group_code in employee_grade_map:
+            candidate["grade"] = employee_grade_map[group_code]
+        elif node.get("JobGroupCode") not in (None, ""):
+            result["employees_organization_skipped"] += 1
+            result["issues"].append(
+                _issue(
+                    "Employee",
+                    "JobGroupCode/JobGroupTitle",
+                    code,
+                    row_name,
+                    "The source JobGroup has no standard Employee Grade.",
+                )
+            )
+
+        if code in branch_map:
+            candidate["branch"] = branch_map[code]
+
         # The direct manager is the unique occupant of the explicit parent Post.
         # Do not infer a manager from titles, grade, names or a higher ancestor.
         parent_post = nodes.get(post.get("ParentKey")) if post and post.get("ParentKey") else None
@@ -591,7 +1263,7 @@ def sync_employee_organization(graph, company, department_map, designation_map, 
     assignments = {}
     for code, candidates in candidates_by_code.items():
         field_values = {}
-        for fieldname in ("department", "designation", "reports_to"):
+        for fieldname in ("department", "designation", "branch", "grade", "reports_to"):
             values = {candidate[fieldname] for _employee, candidate, _node, _name in candidates}
             if len(values) > 1:
                 result["employees_organization_skipped"] += 1
@@ -663,9 +1335,7 @@ def sync_employee_organization(graph, company, department_map, designation_map, 
             try:
                 # Targeted standard-field update avoids Employee.on_update side effects
                 # that modify the linked User; account lifecycle is out of this sync phase.
-                frappe.db.set_value(
-                    "Employee", employee_name, dict(changed), update_modified=True
-                )
+                frappe.db.set_value("Employee", employee_name, dict(changed), update_modified=True)
                 if "reports_to" in changed:
                     frappe.get_doc("Employee", employee_name).update_nsm_model()
             except Exception as exc:
@@ -683,15 +1353,190 @@ def sync_employee_organization(graph, company, department_map, designation_map, 
                 )
                 continue
         for fieldname in changed_fields:
-            result[
-                f"{fieldname}_links_updated" if fieldname != "reports_to" else "reports_to_updated"
-            ] += 1
+            counter = {
+                "grade": "employee_grade_links_updated",
+                "reports_to": "reports_to_updated",
+            }.get(fieldname, f"{fieldname}_links_updated")
+            result[counter] += 1
     if not dry_run and (
         result["department_links_updated"]
         or result["designation_links_updated"]
+        or result["branch_links_updated"]
+        or result["employee_grade_links_updated"]
         or result["reports_to_updated"]
     ):
         frappe.clear_cache(doctype="Employee")
+    memberships = _sync_employee_group_memberships(
+        occupants,
+        employees_by_code,
+        employee_group_map,
+        dry_run=dry_run,
+        complete_snapshot=complete_snapshot,
+    )
+    for fieldname, value in memberships.items():
+        if fieldname == "issues":
+            result["issues"].extend(value)
+        else:
+            result[fieldname] = value
+    return result
+
+
+def _sync_employee_group_memberships(
+    occupants, employees_by_code, employee_group_map, *, dry_run=False, complete_snapshot=False
+):
+    """Maintain only integration-owned memberships in the standard Employee Group table."""
+    from collections import defaultdict
+
+    result = {
+        "employee_group_members_added": 0,
+        "employee_group_members_removed": 0,
+        "employee_group_members_unchanged": 0,
+        "issues": [],
+    }
+    if not frappe.get_meta("Employee Group").has_field("custom_rahkaran_job_class_title"):
+        if employee_group_map:
+            result["issues"].append(
+                _issue(
+                    "Employee Group",
+                    "custom_rahkaran_job_class_title",
+                    "",
+                    "",
+                    "The Rahkaran occupational category field is not installed.",
+                )
+            )
+        return result
+
+    desired = defaultdict(set)
+    employee_by_name = {}
+    source_groups = defaultdict(set)
+    protected = set()
+    for node in occupants:
+        code = _node_text(node.get("EmployeeCode"))
+        title = _node_text(node.get("JobClassTitle"))
+        if not code or not title:
+            continue
+        employees = employees_by_code.get(code, [])
+        if len(employees) != 1:
+            continue
+        employee = employees[0]
+        employee_by_name[employee.name] = employee
+        source_groups[employee.name].add(title)
+        group_name = employee_group_map.get(title)
+        if group_name:
+            desired[employee.name].add(group_name)
+        else:
+            protected.add(employee.name)
+            result["issues"].append(
+                _issue(
+                    "Employee",
+                    "JobClassTitle",
+                    code,
+                    _node_text(node.get("EmployeeName")),
+                    "The occupational category has no standard Employee Group mapping.",
+                    personnel_code=code,
+                )
+            )
+    for employee_name, titles in source_groups.items():
+        if len(titles) > 1:
+            protected.add(employee_name)
+            desired.pop(employee_name, None)
+            employee = employee_by_name[employee_name]
+            result["issues"].append(
+                _issue(
+                    "Employee",
+                    "JobClassTitle",
+                    employee.employee_number,
+                    employee.employee_name,
+                    "Multiple occupational categories map to one employee; existing memberships "
+                    "were preserved.",
+                    personnel_code=employee.employee_number,
+                )
+            )
+
+    grouped = defaultdict(set)
+    for employee_name, group_names in desired.items():
+        if employee_name not in protected:
+            for group_name in group_names:
+                grouped[group_name].add(employee_name)
+    managed = frappe.get_all(
+        "Employee Group",
+        filters={"custom_rahkaran_job_class_title": ["is", "set"]},
+        pluck="name",
+        limit_page_length=50000,
+    )
+    group_names = set(grouped)
+    if complete_snapshot:
+        group_names.update(managed)
+    for index, group_name in enumerate(sorted(group_names)):
+        group_exists = bool(frappe.db.exists("Employee Group", group_name))
+        if not group_exists and not dry_run:
+            continue
+        try:
+            group = frappe.get_doc("Employee Group", group_name) if group_exists else None
+            wanted = grouped.get(group_name, set())
+            present = (
+                {row.employee for row in group.employee_list if row.employee} if group else set()
+            )
+            additions = wanted - present
+            removals = (
+                [
+                    row
+                    for row in group.employee_list
+                    if row.get("custom_rahkaran_managed")
+                    and row.employee
+                    and row.employee not in wanted
+                    and row.employee not in protected
+                ]
+                if group
+                else []
+            )
+            result["employee_group_members_added"] += len(additions)
+            result["employee_group_members_unchanged"] += len(wanted & present)
+            if complete_snapshot:
+                result["employee_group_members_removed"] += len(removals)
+            if dry_run or (not additions and not (complete_snapshot and removals)):
+                continue
+            savepoint = f"rahkaran_group_members_{index}"
+            frappe.db.savepoint(savepoint)
+            try:
+                if complete_snapshot:
+                    for row in removals:
+                        group.remove(row)
+                for employee_name in sorted(additions):
+                    employee = employee_by_name[employee_name]
+                    group.append(
+                        "employee_list",
+                        {
+                            "employee": employee_name,
+                            "employee_name": employee.employee_name,
+                            "user_id": employee.get("user_id"),
+                            "custom_rahkaran_managed": 1,
+                        },
+                    )
+                group.save(ignore_permissions=True)
+            except Exception as exc:
+                frappe.db.rollback(save_point=savepoint)
+                result["issues"].append(
+                    _issue(
+                        "Employee Group",
+                        "employee_list",
+                        group_name,
+                        "",
+                        "ERPNext rejected the Employee Group membership update.",
+                        str(exc),
+                    )
+                )
+        except Exception as exc:
+            result["issues"].append(
+                _issue(
+                    "Employee Group",
+                    "employee_list",
+                    group_name,
+                    "",
+                    "The Employee Group membership could not be read.",
+                    str(exc),
+                )
+            )
     return result
 
 
@@ -699,14 +1544,23 @@ def _node_text(value):
     return value.strip() if isinstance(value, str) else ""
 
 
-def _issue(stage, field, source_value, employee_code, reason, detail=None):
+def _issue(
+    stage,
+    field,
+    source_value,
+    employee_code,
+    reason,
+    detail=None,
+    *,
+    personnel_code="",
+):
     # Employee rows pass personnel code in source_value; structural issues use
     # source_value as a NodeKey. The fourth argument is always a display name.
     employee_name = employee_code
     if stage == "Employee":
         employee_code, source_value = source_value, ""
     else:
-        employee_code = ""
+        employee_code = personnel_code
     return {
         "stage": stage,
         "field": field,

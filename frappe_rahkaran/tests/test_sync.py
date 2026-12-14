@@ -538,9 +538,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         user_name = frappe.db.get_value("User", {"username": self.national_id}, "name")
         self.assertTrue(employee_name)
         self.assertTrue(user_name)
-        self.assertEqual(
-            frappe.db.get_value("Employee", employee_name, "cell_number"), self.mobile
-        )
+        self.assertEqual(frappe.db.get_value("Employee", employee_name, "cell_number"), self.mobile)
         self.assertEqual(frappe.db.get_value("User", user_name, "mobile_no"), self.mobile)
         self.assertEqual(
             frappe.db.get_value("Employee", employee_name, "custom_rahkaran_mobile_managed"), 1
@@ -696,9 +694,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         def insert_then_fail_one(doc):
             original_insert(doc)
             if doc.get("custom_rahkaran_employee_id") == self.external_id:
-                raise frappe.ValidationError(
-                    f"Rejected row {self.national_id} {self.mobile}"
-                )
+                raise frappe.ValidationError(f"Rejected row {self.national_id} {self.mobile}")
 
         organization = {
             "employee_facts": {},
@@ -721,13 +717,9 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             frappe.db.exists("Employee", {"custom_rahkaran_employee_id": self.external_id})
         )
         self.assertTrue(
-            frappe.db.exists(
-                "Employee", {"custom_rahkaran_employee_id": second_row["id"]}
-            )
+            frappe.db.exists("Employee", {"custom_rahkaran_employee_id": second_row["id"]})
         )
-        self.assertEqual(
-            frappe.db.get_value("User", {"username": failed_user}, "enabled"), 0
-        )
+        self.assertEqual(frappe.db.get_value("User", {"username": failed_user}, "enabled"), 0)
         self.assertTrue(frappe.db.exists("User", {"username": second_user}))
         self.assertEqual(result["employees_created"], 1)
         self.assertEqual(result["users_created"], 2)
@@ -892,9 +884,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertTrue(second_employee)
         self.assertFalse(frappe.db.get_value("Employee", first_employee, "user_id"))
         self.assertEqual(
-            frappe.db.get_value(
-                "User", {"username": self.national_id}, "enabled"
-            ),
+            frappe.db.get_value("User", {"username": self.national_id}, "enabled"),
             0,
         )
         self.assertEqual(
@@ -903,9 +893,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         )
         self.assertEqual(result["employees_created"], 2)
         self.assertEqual(result["records_skipped"], 1)
-        self.assertTrue(
-            any(item["stage"] == "User Link" for item in result["item_errors"])
-        )
+        self.assertTrue(any(item["stage"] == "User Link" for item in result["item_errors"]))
 
     def test_user_links_to_employee_with_optional_hr_fields_blank(self):
         import frappe_rahkaran.sync.service as sync_service
@@ -1015,6 +1003,10 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                     "EmployeeCode",
                     "JobTitle",
                     "HireDate",
+                    "JobGroupCode",
+                    "JobGroupTitle",
+                    "JobClassTitle",
+                    "CostCenterTitle",
                 )
             ],
             "rows": [
@@ -1024,6 +1016,10 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                     "NodeType": "unit",
                     "EmployeeCode": "00123",
                     "HireDate": "1394/06/31",
+                    "JobGroupCode": "",
+                    "JobGroupTitle": "",
+                    "JobClassTitle": "",
+                    "CostCenterTitle": "",
                 }
             ],
         }
