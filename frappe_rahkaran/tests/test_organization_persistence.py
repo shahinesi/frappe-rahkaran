@@ -1,6 +1,7 @@
 """Frappe integration tests for organization tree persistence."""
 
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
 import frappe
@@ -10,6 +11,7 @@ from frappe_rahkaran.install import ensure_office_profile_defaults
 from frappe_rahkaran.sync.organization import build_organization_graph
 from frappe_rahkaran.sync.organization_persistence import (
     DOCTYPE,
+    _resolve_ancestor_manager,
     _sync_branches,
     _sync_employee_group_memberships,
     link_organization_employees,
@@ -131,6 +133,65 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertEqual(vacant.employee_code, None)
         self.assertFalse(vacant.is_group)
         self.assertEqual(json.loads(vacant.source_data)["NodeKey"], vacant.node_key)
+
+    def test_tree_persistence_keeps_eight_levels(self):
+        rows = []
+        parent = ""
+        keys = []
+        for depth in range(1, 9):
+            key = f"deep-{self.token}-{depth}"
+            node_type = "واحد" if depth <= 3 else "پست"
+            rows.append(
+                {
+                    "NodeKey": key,
+                    "ParentKey": parent,
+                    "NodeType": node_type,
+                    "DepartmentCode": key if node_type == "واحد" else None,
+                    "DepartmentTitle": f"واحد سطح {depth}" if node_type == "واحد" else None,
+                    "PostCode": key if node_type == "پست" else None,
+                    "PostTitle": f"پست سطح {depth}" if node_type == "پست" else None,
+                }
+            )
+            keys.append(key)
+            parent = key
+
+        graph = build_organization_graph(rows)
+        persisted = persist_organization_graph(graph)
+        self.assertEqual(graph["node_count"], 8)
+        self.assertEqual(persisted["created"], 8)
+        for index in range(len(keys) - 1):
+            parent_key, child_key = keys[index], keys[index + 1]
+            self.assertEqual(frappe.db.get_value(DOCTYPE, child_key, "parent_node"), parent_key)
+        nodes = [frappe.get_doc(DOCTYPE, key) for key in keys]
+        self.assertTrue(all(node.lft < node.rgt for node in nodes))
+        self.assertTrue(all(nodes[index].lft < nodes[index + 1].lft for index in range(7)))
+
+    def test_ancestor_manager_is_not_guessed_when_nearest_occupied_post_is_ambiguous(self):
+        post = {"NodeKey": "employee-post", "ParentKey": "vacant-post"}
+        nodes = {
+            "vacant-post": {
+                "NodeKey": "vacant-post",
+                "ParentKey": "manager-post",
+                "NodeType": "پست",
+            },
+            "manager-post": {"NodeKey": "manager-post", "ParentKey": "unit", "NodeType": "پست"},
+            "unit": {"NodeKey": "unit", "ParentKey": None, "NodeType": "واحد"},
+        }
+        occupants = {
+            "manager-post": [
+                {"EmployeeCode": "MANAGER-1"},
+                {"EmployeeCode": "MANAGER-2"},
+            ]
+        }
+        employees = {
+            "MANAGER-1": [SimpleNamespace(name="Employee 1")],
+            "MANAGER-2": [SimpleNamespace(name="Employee 2")],
+        }
+
+        manager, issue = _resolve_ancestor_manager(post, nodes, occupants, employees, "Employee 3")
+
+        self.assertIsNone(manager)
+        self.assertIn("multiple occupants", issue)
 
     def test_missing_parent_reference_is_preserved_as_unlinked_root(self):
         graph = build_organization_graph(
@@ -380,6 +441,32 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertEqual(reapplied["designation_links_updated"], 0)
         self.assertEqual(reapplied["reports_to_updated"], 0)
 
+        graph_without_manager = build_organization_graph(
+            [
+                row
+                for row in graph["raw_rows"].values()
+                if row.get("NodeKey") != f"occupant-manager-{self.token}"
+            ]
+        )
+        incomplete = sync_employee_organization(
+            graph_without_manager,
+            self.company,
+            repeated["department_map"],
+            repeated["designation_map"],
+            complete_snapshot=False,
+        )
+        self.assertEqual(incomplete["reports_to_updated"], 0)
+        self.assertEqual(frappe.db.get_value("Employee", employee.name, "reports_to"), manager.name)
+        complete = sync_employee_organization(
+            graph_without_manager,
+            self.company,
+            repeated["department_map"],
+            repeated["designation_map"],
+            complete_snapshot=True,
+        )
+        self.assertEqual(complete["reports_to_updated"], 1)
+        self.assertFalse(frappe.db.get_value("Employee", employee.name, "reports_to"))
+
     def test_hr_references_use_job_group_and_job_class_not_post_grade(self):
         manager_code = f"ORG-M-{self.token}"
         employee_code = f"ORG-E-{self.token}"
@@ -474,11 +561,17 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertEqual(standard["employee_groups_created"], 1)
         self.assertEqual(applied["employee_grade_links_updated"], 2)
         self.assertEqual(applied["employee_group_members_added"], 2)
+        post = frappe.get_doc(DOCTYPE, f"post-employee-{self.token}")
+        self.assertEqual(post.node_title, "کارشناس واحد")
+        self.assertEqual(post.post_code, f"PE-{self.token}")
+        self.assertEqual(post.parent_node, f"post-vacant-{self.token}")
         self.assertEqual(
             frappe.db.get_value("Employee", employee.name, "grade"),
             f"گروه شغلی {self.token}",
         )
-        self.assertFalse(frappe.db.get_value("Employee", employee.name, "reports_to"))
+        # The nearest occupied ancestor is reached through the verified vacant Post.
+        self.assertEqual(frappe.db.get_value("Employee", employee.name, "reports_to"), manager.name)
+        self.assertEqual(applied["reports_to_updated"], 1)
         group_name = standard["employee_group_map"][f"رسته {self.token}"]
         members = frappe.get_all(
             "Employee Group Table",

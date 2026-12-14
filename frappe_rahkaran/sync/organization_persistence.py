@@ -1219,43 +1219,29 @@ def sync_employee_organization(
         if code in branch_map:
             candidate["branch"] = branch_map[code]
 
-        # The direct manager is the unique occupant of the explicit parent Post.
-        # Do not infer a manager from titles, grade, names or a higher ancestor.
-        parent_post = nodes.get(post.get("ParentKey")) if post and post.get("ParentKey") else None
-        if parent_post and parent_post.get("NodeType") == "پست":
-            manager_occupants = occupants_by_post.get(parent_post.get("NodeKey"), [])
-            manager_codes = {
-                item.get("EmployeeCode").strip()
-                for item in manager_occupants
-                if isinstance(item.get("EmployeeCode"), str) and item.get("EmployeeCode").strip()
-            }
-            if manager_occupants and (len(manager_occupants) != 1 or len(manager_codes) != 1):
-                result["employees_organization_skipped"] += 1
-                result["issues"].append(
-                    _issue(
-                        "Employee",
-                        "reports_to",
-                        code,
-                        row_name,
-                        "The direct parent Post has multiple occupants; manager is ambiguous.",
-                    )
+        # A post's ParentKey chain is the authoritative organizational path.
+        # Empty post nodes may be traversed to the nearest occupied ancestor post;
+        # never select among multiple occupants or infer from titles/rank.
+        manager_name, manager_issue = _resolve_ancestor_manager(
+            post,
+            nodes,
+            occupants_by_post,
+            employees_by_code,
+            employee.name,
+        )
+        if manager_issue:
+            result["employees_organization_skipped"] += 1
+            result["issues"].append(
+                _issue(
+                    "Employee",
+                    "reports_to",
+                    code,
+                    row_name,
+                    manager_issue,
                 )
-            elif len(manager_codes) == 1:
-                manager_code = next(iter(manager_codes))
-                manager_matches = employees_by_code.get(manager_code, [])
-                if len(manager_matches) != 1 or manager_matches[0].name == employee.name:
-                    result["employees_organization_skipped"] += 1
-                    result["issues"].append(
-                        _issue(
-                            "Employee",
-                            "reports_to",
-                            code,
-                            row_name,
-                            "Direct parent occupant is missing, ambiguous or self-referential.",
-                        )
-                    )
-                else:
-                    candidate["reports_to"] = manager_matches[0].name
+            )
+        elif manager_name:
+            candidate["reports_to"] = manager_name
         candidates_by_code.setdefault(code, []).append((employee, candidate, node, row_name))
 
     # An Employee with multiple source posts is updated only for fields whose
@@ -1277,9 +1263,13 @@ def sync_employee_organization(
                         "Multiple occupant posts give conflicting values for this Employee field.",
                     )
                 )
+                if fieldname == "reports_to" and complete_snapshot:
+                    # The complete source snapshot no longer proves one manager.
+                    # Clear any stale manager link instead of preserving access.
+                    field_values[fieldname] = None
                 continue
             value = next(iter(values))
-            if value is not None:
+            if value is not None or (fieldname == "reports_to" and complete_snapshot):
                 field_values[fieldname] = value
         if field_values:
             assignments[candidates[0][0].name] = (code, candidates[0][3], field_values)
@@ -1379,6 +1369,49 @@ def sync_employee_organization(
         else:
             result[fieldname] = value
     return result
+
+
+def _resolve_ancestor_manager(post, nodes, occupants_by_post, employees_by_code, employee_name):
+    """Resolve only the nearest uniquely staffed ancestor post on the source path."""
+    if not post:
+        return None, None
+
+    current_key = post.get("ParentKey")
+    visited = {post.get("NodeKey")}
+    while current_key:
+        if current_key in visited:
+            return None, "The source path for reports_to contains a cycle."
+        visited.add(current_key)
+        ancestor = nodes.get(current_key)
+        if not ancestor:
+            return None, "The source path for reports_to has a missing parent node."
+
+        if ancestor.get("NodeType") == "پست":
+            manager_occupants = occupants_by_post.get(current_key, [])
+            if manager_occupants:
+                if len(manager_occupants) != 1:
+                    return None, (
+                        "The nearest occupied parent Post has multiple occupants; "
+                        "manager is ambiguous."
+                    )
+                manager_code = manager_occupants[0].get("EmployeeCode")
+                if not isinstance(manager_code, str) or not manager_code.strip():
+                    return None, (
+                        "The nearest occupied parent Post has an occupant without a "
+                        "textual EmployeeCode."
+                    )
+                manager_matches = employees_by_code.get(manager_code.strip(), [])
+                if len(manager_matches) != 1:
+                    return None, (
+                        "The nearest occupied parent Post does not resolve to one Employee."
+                    )
+                if manager_matches[0].name == employee_name:
+                    return None, "The nearest occupied parent resolves to the same Employee."
+                return manager_matches[0].name, None
+
+        current_key = ancestor.get("ParentKey")
+
+    return None, None
 
 
 def _sync_employee_group_memberships(
