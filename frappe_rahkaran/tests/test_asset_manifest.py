@@ -17,6 +17,7 @@ class TestAssetManifest(FrappeTestCase):
 				"libs.bundle.js": "/assets/frappe/dist/js/libs.bundle.base.js",
 			},
 			{"hrms.bundle.js": "/assets/hrms/dist/js/hrms.bundle.js"},
+			required_keys=("desk.bundle.js", "form.bundle.js", "libs.bundle.js"),
 		)
 
 		self.assertEqual(
@@ -28,4 +29,27 @@ class TestAssetManifest(FrappeTestCase):
 
 	def test_missing_base_desk_bundle_is_rejected(self):
 		with self.assertRaisesRegex(ValueError, "desk.bundle.js"):
-			MERGE_ASSET_MANIFEST({}, {"hrms.bundle.js": "/assets/hrms/hrms.bundle.js"})
+			MERGE_ASSET_MANIFEST(
+				{},
+				{"hrms.bundle.js": "/assets/hrms/hrms.bundle.js"},
+				required_keys=("desk.bundle.js", "form.bundle.js", "libs.bundle.js"),
+			)
+
+	def test_rtl_manifest_keeps_base_and_app_entries(self):
+		merged = MERGE_ASSET_MANIFEST(
+			{
+				"desk.bundle.css": "/assets/frappe/dist/css/desk.bundle.base.css",
+				"erpnext.bundle.css": "/assets/erpnext/dist/css/erpnext.bundle.base.css",
+			},
+			{"rtl_hrms.bundle.css": "/assets/hrms/dist/css/rtl_hrms.bundle.css"},
+		)
+		self.assertEqual(
+			merged["desk.bundle.css"], "/assets/frappe/dist/css/desk.bundle.base.css"
+		)
+		self.assertEqual(
+			merged["erpnext.bundle.css"],
+			"/assets/erpnext/dist/css/erpnext.bundle.base.css",
+		)
+		self.assertEqual(
+			merged["rtl_hrms.bundle.css"], "/assets/hrms/dist/css/rtl_hrms.bundle.css"
+		)

@@ -42,7 +42,8 @@ RUN grep -qxF hrms sites/apps.txt || printf 'hrms\n' >> sites/apps.txt
 # then merge them into the image asset directory consumed by frappe_docker's
 # entrypoint when it links assets into the mounted sites volume.
 RUN mkdir -p /tmp/rahkaran-build \
-    && cp assets/assets.json /tmp/rahkaran-build/base-assets.json
+    && cp assets/assets.json /tmp/rahkaran-build/base-assets.json \
+    && if test -f assets/assets-rtl.json; then cp assets/assets-rtl.json /tmp/rahkaran-build/base-assets-rtl.json; else printf '{}\n' > /tmp/rahkaran-build/base-assets-rtl.json; fi
 
 COPY --chown=frappe:frappe docker/merge_asset_manifest.py /tmp/rahkaran-build/merge_asset_manifest.py
 
@@ -54,6 +55,7 @@ RUN bench build --app hrms \
     && rm -rf sites/assets \
     && test -f assets/frappe_rahkaran/js/rahkaran_settings.js \
     && test -f assets/assets.json \
+    && test -f assets/assets-rtl.json \
     && rm -rf /tmp/rahkaran-build
 
 LABEL org.opencontainers.image.title="Frappe ERPNext v17 with HRMS and Rahkaran" \
