@@ -925,6 +925,19 @@ def _insert_user_from_sync(doc):
             frappe.flags.in_import = previous
 
 
+def _link_employee_user(doc, user_name):
+    """Set the validated Employee/User link without revalidating unrelated HR fields.
+
+    ERPNext uses this targeted ``db_set`` pattern when linking users. It allows
+    imported Employees with optional legacy fields (such as DOB or gender)
+    blank to receive their valid User link, while the standard controller still
+    applies Employee roles and profile details to the User.
+    """
+    doc.db_set("user_id", user_name, update_modified=True)
+    doc.user_id = user_name
+    doc.update_user()
+
+
 def _upsert_user_isolated(national_id, full_name, mobile, status, settings, dry_run):
     """Keep a failed User insert/update from poisoning later sync records."""
     if dry_run:
@@ -1321,7 +1334,7 @@ def _sync_employees(settings, section, organization, dry_run):
             doc.user_id = user_name
             frappe.db.savepoint("rahkaran_employee_user_link")
             try:
-                doc.save(ignore_permissions=True)
+                _link_employee_user(doc, user_name)
                 if employee_actions.get(employee_id) == "unchanged":
                     counts["employees_unchanged"] -= 1
                     counts["employees_updated"] += 1
@@ -1387,8 +1400,9 @@ def _sync_employees(settings, section, organization, dry_run):
             try:
                 doc = frappe.get_doc("Employee", employee_name)
                 if doc.reports_to != manager_name:
+                    doc.db_set("reports_to", manager_name, update_modified=True)
                     doc.reports_to = manager_name
-                    doc.save(ignore_permissions=True)
+                    doc.update_nsm_model()
                     if employee_actions.get(employee_id) == "unchanged":
                         counts["employees_unchanged"] -= 1
                         counts["employees_updated"] += 1

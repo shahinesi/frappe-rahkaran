@@ -814,7 +814,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertNotIn(self.national_id, user_error["safe_reason"])
 
     def test_employee_user_link_savepoint_reverts_only_failed_link(self):
-        from frappe.model.document import Document
+        import frappe_rahkaran.sync.service as sync_service
 
         second = json.loads(json.dumps(self.section))
         second_row = json.loads(json.dumps(second["rows"][0]))
@@ -828,10 +828,10 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             }
         )
         second["rows"].append(second_row)
-        original_save = Document.save
+        original_link = sync_service._link_employee_user
 
-        def save_then_fail_first_link(doc, *args, **kwargs):
-            result = original_save(doc, *args, **kwargs)
+        def link_then_fail_first(doc, user_name):
+            result = original_link(doc, user_name)
             if (
                 doc.doctype == "Employee"
                 and doc.get("custom_rahkaran_employee_id") == self.external_id
@@ -848,7 +848,10 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         }
         with (
             patch("frappe_rahkaran.sync.service._read_section", return_value=second),
-            patch.object(Document, "save", autospec=True, side_effect=save_then_fail_first_link),
+            patch(
+                "frappe_rahkaran.sync.service._link_employee_user",
+                side_effect=link_then_fail_first,
+            ),
         ):
             result, _, _ = _sync_employees(self.settings, second, organization, False)
 
@@ -876,6 +879,36 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertTrue(
             any(item["stage"] == "User Link" for item in result["item_errors"])
         )
+
+    def test_user_links_to_employee_with_optional_hr_fields_blank(self):
+        import frappe_rahkaran.sync.service as sync_service
+
+        self.section["rows"][0]["gender"] = ""
+        self.section["rows"][0]["dateOfBirth"] = ""
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+        with patch(
+            "frappe_rahkaran.sync.service._read_section",
+            return_value=self.section,
+        ):
+            result, _, _ = sync_service._sync_employees(
+                self.settings, self.section, organization, False
+            )
+
+        employee_name = frappe.db.get_value(
+            "Employee", {"custom_rahkaran_employee_id": self.external_id}, "name"
+        )
+        self.assertTrue(employee_name)
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee_name, "user_id"),
+            f"{self.national_id}@example.test",
+        )
+        self.assertEqual(result["users_failed"], 0)
+        self.assertEqual(result["users_pending_employee"], 0)
 
     def test_unmapped_status_blocks_updates_and_snapshot_deactivation(self):
         self.section["rows"][0]["statusTitle"] = "وضعیت ناشناخته"
