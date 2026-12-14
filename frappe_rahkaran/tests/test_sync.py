@@ -765,6 +765,54 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         )
         self.assertNotIn(self.national_id, user_error["safe_reason"])
 
+    def test_bulk_user_insert_uses_and_restores_frappe_import_flag(self):
+        from frappe_rahkaran.sync.service import _insert_user_from_sync
+
+        previous = getattr(frappe.flags, "in_import", None)
+
+        class FakeUser:
+            def insert(self, **kwargs):
+                self.kwargs = kwargs
+                self.import_context = frappe.flags.in_import
+
+        user = FakeUser()
+        _insert_user_from_sync(user)
+
+        self.assertTrue(user.import_context)
+        self.assertEqual(user.kwargs, {"ignore_permissions": True, "ignore_mandatory": True})
+        self.assertEqual(getattr(frappe.flags, "in_import", None), previous)
+
+    def test_user_insert_failure_keeps_sanitized_detail_in_item_errors(self):
+        import frappe_rahkaran.sync.service as sync_service
+
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+        with (
+            patch(
+                "frappe_rahkaran.sync.service._read_section",
+                return_value=self.section,
+            ),
+            patch(
+                "frappe_rahkaran.sync.service._upsert_user_isolated",
+                side_effect=frappe.ValidationError("Throttled"),
+            ),
+        ):
+            result, _, _ = sync_service._sync_employees(
+                self.settings, self.section, organization, False
+            )
+
+        user_error = next(
+            item
+            for item in result["item_errors"]
+            if item["stage"] == "User Processing" and item["field"] == "user"
+        )
+        self.assertIn("Throttled", user_error["safe_reason"])
+        self.assertNotIn(self.national_id, user_error["safe_reason"])
+
     def test_employee_user_link_savepoint_reverts_only_failed_link(self):
         from frappe.model.document import Document
 

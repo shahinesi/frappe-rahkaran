@@ -896,12 +896,33 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
     )
     if not _user_mobile_conflict(mobile):
         _apply_source_mobile(doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile)
-    doc.insert(ignore_permissions=True, ignore_mandatory=True)
+    _insert_user_from_sync(doc)
     if not active:
         return doc.name, "created_inactive"
     if not can_send_welcome:
         return doc.name, "created"
     return doc.name, "created_pending_password_setup"
+
+
+def _insert_user_from_sync(doc):
+    """Use Frappe's trusted import context for bulk User creation.
+
+    Frappe throttles normal User creation after 60 accounts per minute. This
+    server-side integration has already validated each identity and must not
+    partially fail a large employee snapshot at that global threshold.
+    """
+    previous = getattr(frappe.flags, "in_import", None)
+    frappe.flags.in_import = True
+    try:
+        doc.insert(ignore_permissions=True, ignore_mandatory=True)
+    finally:
+        if previous is None:
+            try:
+                del frappe.flags.in_import
+            except AttributeError:
+                pass
+        else:
+            frappe.flags.in_import = previous
 
 
 def _upsert_user_isolated(national_id, full_name, mobile, status, settings, dry_run):
@@ -1284,7 +1305,12 @@ def _sync_employees(settings, section, organization, dry_run):
             "linked_existing",
             "pending_activation",
         }:
-            safe_warning = _record_user_issue(item_errors, values, user_result)
+            safe_warning = _record_user_issue(
+                item_errors,
+                values,
+                user_result,
+                reason_detail=user_error_detail,
+            )
             if safe_warning:
                 counts["warnings"].add(safe_warning)
 
