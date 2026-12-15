@@ -986,7 +986,9 @@ class TestOrganizationPersistence(FrappeTestCase):
             changed_standard["designation_map"],
             cost_center_map=changed_standard["cost_center_map"],
         )
-        self.assertEqual(changed["employee_cost_center_links_updated"], 1)
+        # A title change updates the referenced Cost Center in place; the
+        # Employee link remains the same standard document and is not changed.
+        self.assertEqual(changed["employee_cost_center_links_updated"], 0)
         self.assertEqual(
             frappe.db.get_value("Employee", employee.name, "payroll_cost_center"), center.name
         )
