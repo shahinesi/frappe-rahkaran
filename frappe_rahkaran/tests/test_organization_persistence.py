@@ -183,7 +183,13 @@ class TestOrganizationPersistence(FrappeTestCase):
                 "NodeType": "پست",
             },
             "manager-post": {"NodeKey": "manager-post", "ParentKey": "unit", "NodeType": "پست"},
-            "unit": {"NodeKey": "unit", "ParentKey": None, "NodeType": "واحد"},
+            "unit": {"NodeKey": "unit", "ParentKey": "upper-manager-post", "NodeType": "واحد"},
+            "upper-manager-post": {
+                "NodeKey": "upper-manager-post",
+                "ParentKey": "root",
+                "NodeType": "پست",
+            },
+            "root": {"NodeKey": "root", "ParentKey": None, "NodeType": "واحد"},
         }
         occupants = {
             "manager-post": [
@@ -194,12 +200,17 @@ class TestOrganizationPersistence(FrappeTestCase):
         employees = {
             "MANAGER-1": [SimpleNamespace(name="Employee 1")],
             "MANAGER-2": [SimpleNamespace(name="Employee 2")],
+            "UPPER-MANAGER": [SimpleNamespace(name="Employee Manager")],
         }
+        occupants["upper-manager-post"] = [{"EmployeeCode": "UPPER-MANAGER"}]
 
-        manager, issue = _resolve_ancestor_manager(post, nodes, occupants, employees, "Employee 3")
+        manager, issue, interim = _resolve_ancestor_manager(
+            post, nodes, occupants, employees, "Employee 3"
+        )
 
-        self.assertIsNone(manager)
-        self.assertIn("multiple occupants", issue)
+        self.assertEqual(manager, "Employee Manager")
+        self.assertIsNone(issue)
+        self.assertTrue(interim)
 
     def test_unit_manager_resolves_from_a_different_branch_of_parent_unit(self):
         nodes = {
@@ -235,7 +246,7 @@ class TestOrganizationPersistence(FrappeTestCase):
         }
         direct_posts = {"unit-parent": ["post-unit-owner"], "unit-child": ["post-employee"]}
 
-        manager, issue = _resolve_ancestor_manager(
+        manager, issue, interim = _resolve_ancestor_manager(
             nodes["post-employee"],
             nodes,
             occupants,
@@ -246,8 +257,9 @@ class TestOrganizationPersistence(FrappeTestCase):
 
         self.assertEqual(manager, "Employee Manager")
         self.assertIsNone(issue)
+        self.assertTrue(interim)
 
-    def test_unit_manager_resolution_rejects_multiple_direct_posts(self):
+    def test_unit_manager_resolution_continues_above_multiple_direct_posts(self):
         nodes = {
             "unit-parent": {
                 "NodeKey": "unit-parent",
@@ -276,20 +288,22 @@ class TestOrganizationPersistence(FrappeTestCase):
             },
         }
 
-        manager, issue = _resolve_ancestor_manager(
-            nodes["post-employee"],
-            nodes,
-            {"post-owner-candidate": [{"EmployeeCode": "MGR-1"}]},
-            {"MGR-1": [SimpleNamespace(name="Employee Manager")]},
+        nodes["unit-parent"]["ParentKey"] = "unit-top"
+        nodes["unit-top"] = {"NodeKey": "unit-top", "ParentKey": None, "NodeType": "واحد"}
+        nodes["post-top"] = {"NodeKey": "post-top", "ParentKey": "unit-top", "NodeType": "پست"}
+        # A unique manager above an ambiguous unit is used as an interim escalation.
+        manager, issue, interim = _resolve_ancestor_manager(
+            nodes["post-employee"], nodes, {"post-top": [{"EmployeeCode": "MGR-TOP"}]},
+            {"MGR-TOP": [SimpleNamespace(name="Upper Manager")]},
             "Employee Report",
             direct_posts_by_unit={
+                "unit-top": ["post-top"],
                 "unit-parent": ["post-owner-candidate", "post-other-candidate"],
-                "unit-child": ["post-employee"],
             },
         )
-
-        self.assertIsNone(manager)
-        self.assertIn("multiple direct Posts", issue)
+        self.assertEqual(manager, "Upper Manager")
+        self.assertIsNone(issue)
+        self.assertTrue(interim)
 
     def test_vacant_unit_post_falls_back_to_nearest_occupied_ancestor_unit(self):
         nodes = {
@@ -325,7 +339,7 @@ class TestOrganizationPersistence(FrappeTestCase):
             },
         }
 
-        manager, issue = _resolve_ancestor_manager(
+        manager, issue, interim = _resolve_ancestor_manager(
             nodes["post-employee"],
             nodes,
             {"post-top": [{"EmployeeCode": "MGR-1"}]},
@@ -340,6 +354,7 @@ class TestOrganizationPersistence(FrappeTestCase):
 
         self.assertEqual(manager, "Employee Manager")
         self.assertIsNone(issue)
+        self.assertTrue(interim)
 
     def test_reports_to_follows_unit_supervisors_across_branches_and_multiple_levels(self):
         def make_employee(code, name):

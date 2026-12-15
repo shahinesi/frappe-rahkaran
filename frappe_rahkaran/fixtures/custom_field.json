@@ -71,6 +71,18 @@
  },
  {
   "doctype": "Custom Field",
+  "name": "Employee-custom_rahkaran_interim_manager",
+  "dt": "Employee",
+  "fieldname": "custom_rahkaran_interim_manager",
+  "label": "مدیر ارجاعی موقت از بالادست",
+  "fieldtype": "Check",
+  "insert_after": "reports_to",
+  "read_only": 1,
+  "no_copy": 1,
+  "depends_on": "eval:doc.custom_rahkaran_interim_manager"
+ },
+ {
+  "doctype": "Custom Field",
   "name": "Employee-custom_rahkaran_mobile_managed",
   "dt": "Employee",
   "fieldname": "custom_rahkaran_mobile_managed",

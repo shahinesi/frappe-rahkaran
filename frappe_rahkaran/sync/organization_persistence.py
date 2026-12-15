@@ -1379,6 +1379,7 @@ def sync_employee_organization(
             "branch": None,
             "grade": None,
             "reports_to": None,
+            "custom_rahkaran_interim_manager": None,
             "payroll_cost_center": None,
         }
         parent_key = node.get("ParentKey")
@@ -1505,7 +1506,7 @@ def sync_employee_organization(
         # A post's ParentKey chain is the authoritative organizational path.
         # Empty post nodes may be traversed to the nearest occupied ancestor post;
         # never select among multiple occupants or infer from titles/rank.
-        manager_name, manager_issue = _resolve_ancestor_manager(
+        manager_name, manager_issue, manager_is_interim = _resolve_ancestor_manager(
             post,
             nodes,
             occupants_by_post,
@@ -1526,6 +1527,8 @@ def sync_employee_organization(
             )
         elif manager_name:
             candidate["reports_to"] = manager_name
+            if frappe.get_meta("Employee").has_field("custom_rahkaran_interim_manager"):
+                candidate["custom_rahkaran_interim_manager"] = int(manager_is_interim)
         candidates_by_code.setdefault(code, []).append((employee, candidate, node, row_name))
 
     # An Employee with multiple source posts is updated only for fields whose
@@ -1539,6 +1542,7 @@ def sync_employee_organization(
             "branch",
             "grade",
             "reports_to",
+            "custom_rahkaran_interim_manager",
             "payroll_cost_center",
         ):
             values = {candidate[fieldname] for _employee, candidate, _node, _name in candidates}
@@ -1591,7 +1595,11 @@ def sync_employee_organization(
 
     for index, (employee_name, (code, row_name, values)) in enumerate(assignments.items()):
         if employee_name in invalid_manager_edges:
-            values = {field: value for field, value in values.items() if field != "reports_to"}
+            values = {
+                field: value
+                for field, value in values.items()
+                if field not in {"reports_to", "custom_rahkaran_interim_manager"}
+            }
             result["employees_organization_skipped"] += 1
             result["issues"].append(
                 _issue(
@@ -1662,6 +1670,8 @@ def sync_employee_organization(
                 )
                 continue
         for fieldname in changed_fields:
+            if fieldname == "custom_rahkaran_interim_manager":
+                continue
             counter = {
                 "grade": "employee_grade_links_updated",
                 "reports_to": "reports_to_updated",
@@ -2149,22 +2159,24 @@ def _resolve_ancestor_manager(
     First use occupied ancestor Posts on the exact source path. If that path
     crosses a Unit, its sole direct Post is also a valid unit-level supervisor
     candidate, even when the employee's Post is in another branch of that Unit.
-    Units with multiple direct Posts or multiple occupants are deliberately
-    ambiguous; titles, grades, and row order never break a tie.
+    Ambiguous or vacant candidates are skipped while walking the source path.
+    A unique manager above them is returned as an interim escalation. Titles,
+    grades, and row order never break a tie.
     """
     if not post:
-        return None, None
+        return None, None, False
 
     direct_posts_by_unit = direct_posts_by_unit or {}
     current_key = post.get("ParentKey")
     visited = {post.get("NodeKey")}
+    unresolved = []
     while current_key:
         if current_key in visited:
-            return None, "The source path for reports_to contains a cycle."
+            return None, "The source path for reports_to contains a cycle.", False
         visited.add(current_key)
         ancestor = nodes.get(current_key)
         if not ancestor:
-            return None, "The source path for reports_to has a missing parent node."
+            return None, "The source path for reports_to has a missing parent node.", False
 
         candidate_posts = []
         if ancestor.get("NodeType") == "پست":
@@ -2172,41 +2184,46 @@ def _resolve_ancestor_manager(
         elif ancestor.get("NodeType") == "واحد":
             unit_posts = direct_posts_by_unit.get(current_key, [])
             if len(unit_posts) > 1:
-                return None, (
+                unresolved.append(
                     "The nearest ancestor Unit has multiple direct Posts; "
                     "its manager cannot be resolved from the source hierarchy."
                 )
-            candidate_posts = [key for key in unit_posts if key not in visited]
+            else:
+                candidate_posts = [key for key in unit_posts if key not in visited]
 
         for candidate_post in candidate_posts:
             manager_occupants = occupants_by_post.get(candidate_post, [])
             if not manager_occupants:
                 continue
             if len(manager_occupants) != 1:
-                return None, (
+                unresolved.append(
                     "The nearest supervisor Post has multiple occupants; "
                     "manager is ambiguous."
                 )
+                continue
             manager_code = manager_occupants[0].get("EmployeeCode")
             if not isinstance(manager_code, str) or not manager_code.strip():
-                return None, (
+                unresolved.append(
                     "The nearest supervisor Post has an occupant without a "
                     "textual EmployeeCode."
                 )
+                continue
             manager_matches = employees_by_code.get(manager_code.strip(), [])
             if len(manager_matches) != 1:
-                return None, (
+                unresolved.append(
                     "The nearest supervisor Post does not resolve to one Employee."
                 )
+                continue
             if manager_matches[0].name == employee_name:
                 # The employee may hold the unit's own direct Post. That is not
                 # a self-report; continue to the next valid ancestor instead.
                 continue
-            return manager_matches[0].name, None
+            return manager_matches[0].name, None, candidate_post != post.get("ParentKey")
 
         current_key = ancestor.get("ParentKey")
 
-    return None, None
+    issue = unresolved[0] if unresolved else None
+    return None, issue, False
 
 
 def _sync_employee_group_memberships(
