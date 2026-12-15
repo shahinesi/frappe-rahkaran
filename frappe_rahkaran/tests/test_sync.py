@@ -729,6 +729,8 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                 "full_name": "fullName",
                 "employee_status": "statusTitle",
                 "date_of_joining": "hireDate",
+                "date_of_birth": "dateOfBirth",
+                "gender": "gender",
                 "employment_type_id": "employmentTypeId",
                 "employment_type": "employmentTypeTitle",
             }
