@@ -835,10 +835,26 @@ def _employee_values(values, settings, status, dry_run=False, organization=None)
     if data.get("date_of_birth"):
         data[EMPLOYEE_BIRTH_DATE_MANAGED_FIELD] = 1
 
+    employee_code = values.get("employee_number")
+    employee_code = employee_code.strip() if isinstance(employee_code, str) else None
+    organization_codes = (organization or {}).get("designation_employee_codes", set())
+    organization_designation = (organization or {}).get(
+        "employee_designations_by_code", {}
+    ).get(employee_code)
+    use_organization_designation = employee_code in organization_codes
+
     for fieldname, doctype, id_field, title_field in (
         ("department", "Department", DEPARTMENT_EXTERNAL_ID, "department_name"),
         ("designation", "Designation", DESIGNATION_EXTERNAL_ID, "designation_name"),
     ):
+        # OrganizationalPostJobs.JobTitle is authoritative for employees present
+        # in that report. Bypass ActiveEmployees' potentially stale title/ID
+        # before validation; the organization sync provides the standard link.
+        if fieldname == "designation" and use_organization_designation:
+            if organization_designation:
+                data["designation"] = organization_designation
+            continue
+
         external_id = _identifier(values.get(f"{fieldname}_id"))
         title = values.get(f"{fieldname}_name")
         if external_id:
@@ -865,21 +881,6 @@ def _employee_values(values, settings, status, dry_run=False, organization=None)
             if len(names) != 1:
                 frappe.throw(_("Mapped {0} name is missing or ambiguous.").format(doctype))
             data[fieldname] = names[0]
-
-    # When the organization report contains this EmployeeCode, its verified
-    # JobTitle is authoritative for Designation. Otherwise ActiveEmployees.jobTitle
-    # and OrganizationalPostJobs.JobTitle can alternate on every run for the few
-    # records where the reports differ. Ambiguous or blank organization titles are
-    # deliberately omitted and reported by the organization assignment phase.
-    employee_code = values.get("employee_number")
-    organization_codes = (organization or {}).get("designation_employee_codes", set())
-    if employee_code in organization_codes:
-        data.pop("designation", None)
-        organization_designations = (organization or {}).get(
-            "employee_designations_by_code", {}
-        )
-        if organization_designations.get(employee_code):
-            data["designation"] = organization_designations[employee_code]
 
     employment_type = values.get("employment_type")
     if employment_type and not frappe.db.exists("Employment Type", employment_type):
@@ -1382,6 +1383,28 @@ def _sync_employees(settings, section, organization, dry_run):
 
     for values in canonical:
         employee_id = values["employee_id"]
+        employee_code = values.get("employee_number")
+        employee_code = employee_code.strip() if isinstance(employee_code, str) else None
+        designation_issue = organization.get(
+            "employee_designation_issues_by_code", {}
+        ).get(employee_code)
+        if designation_issue:
+            _record_employee_issue(
+                item_errors,
+                values,
+                source="Organization Report",
+                stage="Designation Mapping",
+                field="designation",
+                reason=designation_issue["reason"],
+                source_value=designation_issue.get("source_value"),
+                severity="Warning",
+                result="Partial",
+                action=(
+                    "Correct or resolve the JobTitle for this EmployeeCode in "
+                    "OrganizationalPostJobs, then rerun synchronization."
+                ),
+            )
+            warnings.add(_("Some Employee Designations could not be resolved."))
         try:
             data = _employee_values(
                 values, settings, values["status"], dry_run=dry_run, organization=organization
@@ -1918,6 +1941,7 @@ def _sync_organization(settings, dry_run):
             "standard_cost_center_map": {},
             "designation_employee_codes": set(),
             "employee_designations_by_code": {},
+            "employee_designation_issues_by_code": {},
             "item_errors": [],
             "organization_conflicts": 0,
             "organization_snapshot_complete": False,
@@ -1989,13 +2013,43 @@ def _sync_organization(settings, dry_run):
             continue
         designation_titles_by_code.setdefault(employee_code, set()).add(title)
     employee_designations_by_code = {}
-    for employee_code, titles in designation_titles_by_code.items():
-        if employee_code in designation_codes_without_unique_title or len(titles) != 1:
-            continue
-        title = next(iter(titles))
-        designation = standard["designation_map"].get(title)
-        if designation:
-            employee_designations_by_code[employee_code] = designation
+    employee_designation_issues_by_code = {}
+    designation_employee_codes = (
+        set(designation_titles_by_code) | designation_codes_without_unique_title
+    )
+    for employee_code in designation_employee_codes:
+        titles = designation_titles_by_code.get(employee_code, set())
+        if len(titles) > 1 or (
+            titles and employee_code in designation_codes_without_unique_title
+        ):
+            employee_designation_issues_by_code[employee_code] = {
+                "reason": (
+                    "OrganizationalPostJobs has ambiguous JobTitle values for this EmployeeCode; "
+                    "Designation was left unchanged."
+                ),
+                "source_value": ", ".join(sorted(titles)),
+            }
+        elif not titles:
+            employee_designation_issues_by_code[employee_code] = {
+                "reason": (
+                    "OrganizationalPostJobs has no JobTitle for this EmployeeCode; "
+                    "Designation was left unchanged."
+                ),
+                "source_value": None,
+            }
+        else:
+            title = next(iter(titles))
+            designation = standard["designation_map"].get(title)
+            if designation:
+                employee_designations_by_code[employee_code] = designation
+            else:
+                employee_designation_issues_by_code[employee_code] = {
+                    "reason": (
+                        "OrganizationalPostJobs JobTitle does not resolve to one synchronized "
+                        "Designation; Designation was left unchanged."
+                    ),
+                    "source_value": title,
+                }
     item_errors = []
     for parent_key in graph["missing_parents"]:
         _record_employee_issue(
@@ -2067,9 +2121,9 @@ def _sync_organization(settings, dry_run):
         "standard_employee_group_map": standard["employee_group_map"],
         "standard_branch_map": standard["branch_map"],
         "standard_cost_center_map": standard["cost_center_map"],
-        "designation_employee_codes": set(designation_titles_by_code)
-        | designation_codes_without_unique_title,
+        "designation_employee_codes": designation_employee_codes,
         "employee_designations_by_code": employee_designations_by_code,
+        "employee_designation_issues_by_code": employee_designation_issues_by_code,
         "item_errors": item_errors,
         "organization_conflicts": len(ambiguous),
         "organization_snapshot_complete": snapshot_complete,

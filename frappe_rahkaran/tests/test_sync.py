@@ -149,7 +149,12 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             "designation_employee_codes": {"E-123"},
             "employee_designations_by_code": {"E-123": "Verified Organization Designation"},
         }
-        with patch("frappe_rahkaran.sync.service.frappe.get_all", return_value=["Stale"]):
+        # A stale or ambiguous employee-report title must not be validated
+        # before the authoritative organization title is selected.
+        with patch(
+            "frappe_rahkaran.sync.service.frappe.get_all",
+            side_effect=AssertionError("stale designation lookup must be skipped"),
+        ):
             result = _employee_values(
                 values, self.settings, "Active", organization=organization
             )
