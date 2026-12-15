@@ -707,7 +707,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 1)
         self.assertNotIn("Rahkaran Employee", frappe.get_roles(user.name))
 
-    def test_existing_employee_with_blank_demographics_accepts_mapped_hr_update(self):
+    def test_existing_employee_with_blank_demographics_accepts_verified_source_values(self):
         section = json.loads(json.dumps(self.section))
         section["columns"].extend(
             [
@@ -757,8 +757,10 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             frappe.db.get_value("Employee", employee, "employment_type"),
             section["rows"][0]["employmentTypeTitle"],
         )
-        self.assertIsNone(frappe.db.get_value("Employee", employee, "gender"))
-        self.assertIsNone(frappe.db.get_value("Employee", employee, "date_of_birth"))
+        self.assertEqual(frappe.db.get_value("Employee", employee, "gender"), "Male")
+        self.assertEqual(
+            str(frappe.db.get_value("Employee", employee, "date_of_birth")), "1990-01-01"
+        )
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
 
     def test_new_rahkaran_gender_and_jalali_birth_date_replace_temporary_values(self):
@@ -811,7 +813,9 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         with patch("frappe_rahkaran.sync.service._read_section", return_value=section):
             result, _, _ = _sync_employees(self.settings, section, organization, False)
         self.assertEqual(frappe.db.get_value("Employee", employee, "gender"), "Female")
-        self.assertEqual(frappe.db.get_value("Employee", employee, "date_of_birth"), "1992-08-28")
+        self.assertEqual(
+            str(frappe.db.get_value("Employee", employee, "date_of_birth")), "1992-08-28"
+        )
         self.assertFalse(
             any(row["field"] in {"gender", "date_of_birth"} for row in result["item_errors"])
         )
@@ -860,7 +864,9 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
 
         self.assertGreaterEqual(first["employees_created"], 1)
         self.assertEqual(frappe.db.get_value("Employee", employee, "gender"), "Male")
-        self.assertEqual(frappe.db.get_value("Employee", employee, "date_of_birth"), "2021-03-21")
+        self.assertEqual(
+            str(frappe.db.get_value("Employee", employee, "date_of_birth")), "2021-03-21"
+        )
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
         self.assertEqual(
             {

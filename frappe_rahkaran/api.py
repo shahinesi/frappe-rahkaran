@@ -175,6 +175,7 @@ def test_report(report_type):
 		contracts = {
 			"employee": {
 				"id", "employeeCode", "partyId", "fullName", "nationalId", "mobile",
+                "gender", "genderTitle", "birthDatePersian",
 				"employeeStatus", "employeeStatusTitle", "statuteId", "statuteNumber",
 				"statuteStatus", "statuteStatusTitle", "applyDate", "expiryDate", "confirmDate",
 				"employmentTypeId", "employmentTypeTitle", "departmentId", "departmentTitle",
