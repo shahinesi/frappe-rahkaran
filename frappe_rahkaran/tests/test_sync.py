@@ -761,6 +761,116 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.assertIsNone(frappe.db.get_value("Employee", employee, "date_of_birth"))
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
 
+    def test_new_rahkaran_gender_and_jalali_birth_date_replace_temporary_values(self):
+        from frappe_rahkaran.sync.service import _mapping
+
+        section = json.loads(json.dumps(self.section))
+        section["columns"].extend(
+            [
+                {"name": "genderTitle", "label": "genderTitle"},
+                {"name": "birthDatePersian", "label": "birthDatePersian"},
+            ]
+        )
+        section["rows"][0].update(
+            {"gender": 2, "genderTitle": "مؤنث", "birthDatePersian": "1371/06/06"}
+        )
+        mapping = json.loads(self.settings.employee_field_mapping)
+        mapping.pop("gender", None)
+        mapping.pop("gender_title", None)
+        mapping.pop("date_of_birth", None)
+        self.settings.employee_field_mapping = json.dumps(mapping, ensure_ascii=False)
+        mapped = _mapping(self.settings, "employee", {
+                "employee_id", "employee_number", "national_id", "full_name", "mobile_no",
+                "employee_status", "date_of_joining", "date_of_birth", "gender", "gender_title",
+                "employment_type", "employment_type_id", "department_id", "department_name",
+                "designation_id", "designation_name", "manager_id", "first_name", "last_name",
+            }, section["columns"])
+        self.assertEqual(mapped["gender"], "gender")
+        self.assertEqual(mapped["gender_title"], "genderTitle")
+        self.assertEqual(mapped["date_of_birth"], "birthDatePersian")
+        self.settings.employee_field_mapping = json.dumps(mapped, ensure_ascii=False)
+        organization = {
+            "employee_facts": {}, "ambiguous_employee_facts": set(),
+            "department_ids": set(), "designation_ids": set(),
+        }
+        with patch("frappe_rahkaran.sync.service._read_section", return_value=section):
+            result, _, _ = _sync_employees(self.settings, section, organization, False)
+        employee = frappe.db.get_value(
+            "Employee", {"custom_rahkaran_employee_id": self.external_id}, "name"
+        )
+        frappe.db.set_value(
+            "Employee",
+            employee,
+            {
+                "gender": "Male",
+                "date_of_birth": "2021-03-21",
+                "custom_rahkaran_gender_managed": 0,
+                "custom_rahkaran_birth_date_managed": 0,
+            },
+        )
+        with patch("frappe_rahkaran.sync.service._read_section", return_value=section):
+            result, _, _ = _sync_employees(self.settings, section, organization, False)
+        self.assertEqual(frappe.db.get_value("Employee", employee, "gender"), "Female")
+        self.assertEqual(frappe.db.get_value("Employee", employee, "date_of_birth"), "1992-08-28")
+        self.assertFalse(
+            any(row["field"] in {"gender", "date_of_birth"} for row in result["item_errors"])
+        )
+
+    def test_invalid_or_empty_demographics_are_logged_without_blocking_employee_or_user_sync(self):
+        section = json.loads(json.dumps(self.section))
+        section["columns"].extend(
+            [
+                {"name": "genderTitle", "label": "genderTitle"},
+                {"name": "birthDatePersian", "label": "birthDatePersian"},
+            ]
+        )
+        section["rows"][0].update(
+            {"gender": 1, "genderTitle": "مذکر", "birthDatePersian": "1371/06/06"}
+        )
+        mapping = json.loads(self.settings.employee_field_mapping)
+        mapping.update(
+            {"gender": "gender", "gender_title": "genderTitle", "date_of_birth": "birthDatePersian"}
+        )
+        self.settings.employee_field_mapping = json.dumps(mapping, ensure_ascii=False)
+        organization = {
+            "employee_facts": {}, "ambiguous_employee_facts": set(),
+            "department_ids": set(), "designation_ids": set(),
+        }
+        with patch("frappe_rahkaran.sync.service._read_section", return_value=section):
+            first, _, _ = _sync_employees(self.settings, section, organization, False)
+        employee = frappe.db.get_value(
+            "Employee", {"custom_rahkaran_employee_id": self.external_id}, "name"
+        )
+        user = frappe.db.get_value("Employee", employee, "user_id")
+        frappe.db.set_value(
+            "Employee",
+            employee,
+            {
+                "gender": "Male",
+                "date_of_birth": "2021-03-21",
+                "custom_rahkaran_gender_managed": 0,
+                "custom_rahkaran_birth_date_managed": 0,
+            },
+        )
+        section["rows"][0].update(
+            {"gender": 9, "genderTitle": "نامعتبر", "birthDatePersian": "1394/12/30"}
+        )
+        with patch("frappe_rahkaran.sync.service._read_section", return_value=section):
+            result, _, _ = _sync_employees(self.settings, section, organization, False)
+
+        self.assertGreaterEqual(first["employees_created"], 1)
+        self.assertEqual(frappe.db.get_value("Employee", employee, "gender"), "Male")
+        self.assertEqual(frappe.db.get_value("Employee", employee, "date_of_birth"), "2021-03-21")
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
+        self.assertEqual(
+            {
+                row["field"]
+                for row in result["item_errors"]
+                if row["stage"] == "Demographic Validation"
+            },
+            {"gender", "gender_title", "date_of_birth"},
+        )
+
     def test_employee_savepoint_keeps_later_employee_and_creates_safe_user(self):
         import frappe_rahkaran.sync.service as sync_service
 

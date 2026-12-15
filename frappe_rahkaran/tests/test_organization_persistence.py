@@ -41,7 +41,12 @@ class TestOrganizationPersistence(FrappeTestCase):
         settings = frappe.get_single("Rahkaran Settings")
         settings.db_set(
             {
-                "employee_field_mapping": json.dumps({"employee_status": "employeeStatusTitle"}),
+                "employee_field_mapping": json.dumps(
+                    {
+                        "employee_status": "employeeStatusTitle",
+                        "date_of_birth": "dateOfBirth",
+                    }
+                ),
                 "organization_field_mapping": json.dumps(
                     {"post_code": "ConfiguredPostCode", "employee_number": "EmployeeCode"}
                 ),
@@ -53,7 +58,7 @@ class TestOrganizationPersistence(FrappeTestCase):
                         }
                     }
                 ),
-                "mapping_defaults_version": 0,
+                "mapping_defaults_version": 1,
             },
             update_modified=False,
         )
@@ -74,7 +79,10 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertEqual(organization_mapping["employee_group"], "JobClassTitle")
         self.assertEqual(branch_mapping["custom-cost-center"]["branch"], "Custom Store")
         self.assertIn("202108-فروش داخلی-سالن فروش فرش ساری", branch_mapping)
-        self.assertEqual(settings.mapping_defaults_version, 1)
+        self.assertEqual(settings.mapping_defaults_version, 2)
+        self.assertEqual(employee_mapping["gender"], "gender")
+        self.assertEqual(employee_mapping["gender_title"], "genderTitle")
+        self.assertEqual(employee_mapping["date_of_birth"], "birthDatePersian")
 
     def _graph(self):
         return build_organization_graph(

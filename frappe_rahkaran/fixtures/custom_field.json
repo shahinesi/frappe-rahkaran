@@ -82,6 +82,28 @@
  },
  {
   "doctype": "Custom Field",
+  "name": "Employee-custom_rahkaran_gender_managed",
+  "dt": "Employee",
+  "fieldname": "custom_rahkaran_gender_managed",
+  "label": "Rahkaran Gender Managed",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee-custom_rahkaran_birth_date_managed",
+  "dt": "Employee",
+  "fieldname": "custom_rahkaran_birth_date_managed",
+  "label": "Rahkaran Birth Date Managed",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
   "name": "Employee Grade-custom_rahkaran_job_group_code",
   "dt": "Employee Grade",
   "fieldname": "custom_rahkaran_job_group_code",

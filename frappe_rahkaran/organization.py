@@ -11,6 +11,8 @@ def clear_manual_employee_mobile_marker(doc, method=None):
         return
     fields = {
         "cell_number": EMPLOYEE_MOBILE_MANAGED_FIELD,
+        "gender": "custom_rahkaran_gender_managed",
+        "date_of_birth": "custom_rahkaran_birth_date_managed",
         "payroll_cost_center": "custom_rahkaran_managed_payroll_cost_center",
         "leave_approver": "custom_rahkaran_managed_leave_approver",
         "expense_approver": "custom_rahkaran_managed_expense_approver",

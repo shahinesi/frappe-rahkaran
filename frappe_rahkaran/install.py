@@ -80,8 +80,17 @@ def ensure_office_profile_defaults():
             parsed = {}
         # Add new verified defaults without replacing administrator-selected mappings.
         # Persisting the merged object also makes the defaults visible/editable in Settings.
+        version = int(settings.get("mapping_defaults_version") or 0)
         merged = {**default, **parsed}
-        if merged != parsed and int(settings.get("mapping_defaults_version") or 0) < 1:
+        # `dateOfBirth` was the previous source mapping. The verified Rahkaran
+        # API now exposes the Jalali `birthDatePersian` field.
+        if (
+            report_type == "employee"
+            and version < 2
+            and parsed.get("date_of_birth") == "dateOfBirth"
+        ):
+            merged["date_of_birth"] = default["date_of_birth"]
+        if merged != parsed and version < 2:
             values[fieldname] = json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
         return True
 
@@ -95,14 +104,14 @@ def ensure_office_profile_defaults():
         branch_mapping = json.loads(settings.get("branch_cost_center_mapping") or "{}")
     except (TypeError, ValueError):
         branch_mapping = None
-    if isinstance(branch_mapping, dict) and int(settings.get("mapping_defaults_version") or 0) < 1:
+    if isinstance(branch_mapping, dict) and int(settings.get("mapping_defaults_version") or 0) < 2:
         merged_branch_mapping = {**BRANCH_COST_CENTER_MAPPING_DEFAULTS, **branch_mapping}
         if merged_branch_mapping != branch_mapping:
             values["branch_cost_center_mapping"] = json.dumps(
                 merged_branch_mapping, ensure_ascii=False, separators=(",", ":")
             )
     if valid_employee_mapping and valid_organization_mapping and isinstance(branch_mapping, dict):
-        values["mapping_defaults_version"] = 1
+        values["mapping_defaults_version"] = 2
     for report_type in ("employee", "organization"):
         if any(
             fieldname in values

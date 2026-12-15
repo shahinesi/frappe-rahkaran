@@ -36,6 +36,7 @@ EMPLOYEE_FIELDS = {
     "date_of_joining",
     "date_of_birth",
     "gender",
+    "gender_title",
     "employment_type",
     "employment_type_id",
     "department_id",
@@ -98,6 +99,8 @@ USER_MANAGED_FIELD = "custom_rahkaran_managed"
 USER_DISABLED_BY_SYNC_FIELD = "custom_rahkaran_disabled_by_sync"
 USER_MOBILE_MANAGED_FIELD = "custom_rahkaran_mobile_managed"
 EMPLOYEE_MOBILE_MANAGED_FIELD = "custom_rahkaran_mobile_managed"
+EMPLOYEE_GENDER_MANAGED_FIELD = "custom_rahkaran_gender_managed"
+EMPLOYEE_BIRTH_DATE_MANAGED_FIELD = "custom_rahkaran_birth_date_managed"
 
 
 def _setting(settings, fieldname, default=None):
@@ -449,6 +452,112 @@ def _mapped(row, mapping):
     return values
 
 
+def _normalize_demographics(values, item_errors):
+    """Normalize Rahkaran gender and Jalali birth date independently per row."""
+    code = values.get("gender")
+    title = values.get("gender_title")
+    code_gender = None if isinstance(code, bool) else {
+        1: "Male",
+        "1": "Male",
+        2: "Female",
+        "2": "Female",
+        "Male": "Male",
+        "Female": "Female",
+    }.get(code)
+    title_gender = {"مذکر": "Male", "مؤنث": "Female"}.get(
+        str(title).strip() if title not in (None, "") else ""
+    )
+
+    if code not in (None, "") and not code_gender:
+        _record_employee_issue(
+            item_errors,
+            values,
+            stage="Demographic Validation",
+            field="gender",
+            source_value=code,
+            reason="Rahkaran gender code is invalid.",
+            severity="Warning",
+            result="Partial",
+            action="Correct the gender value in Rahkaran, then rerun synchronization.",
+        )
+    if title not in (None, "") and not title_gender:
+        _record_employee_issue(
+            item_errors,
+            values,
+            stage="Demographic Validation",
+            field="gender_title",
+            source_value=title,
+            reason="Rahkaran gender title is invalid.",
+            severity="Warning",
+            result="Partial",
+            action="Correct the gender title in Rahkaran, then rerun synchronization.",
+        )
+    if code_gender and title_gender and code_gender != title_gender:
+        _record_employee_issue(
+            item_errors,
+            values,
+            stage="Demographic Validation",
+            field="gender",
+            reason="Rahkaran gender code and title do not match.",
+            severity="Warning",
+            result="Partial",
+            action="Correct the gender code and title in Rahkaran, then rerun synchronization.",
+        )
+        values["gender"] = None
+    else:
+        values["gender"] = code_gender or title_gender
+
+    raw_birth_date = values.get("date_of_birth")
+    try:
+        values["date_of_birth"] = parse_report_date(raw_birth_date)
+    except (TypeError, ValueError):
+        values["date_of_birth"] = None
+        _record_employee_issue(
+            item_errors,
+            values,
+            stage="Demographic Validation",
+            field="date_of_birth",
+            source_value=raw_birth_date,
+            reason="Rahkaran birth date is invalid.",
+            severity="Warning",
+            result="Partial",
+            action="Correct the Jalali birth date in Rahkaran, then rerun synchronization.",
+        )
+    if raw_birth_date in (None, ""):
+        _record_employee_issue(
+            item_errors,
+            values,
+            stage="Demographic Validation",
+            field="date_of_birth",
+            reason="Rahkaran birth date is empty.",
+            severity="Warning",
+            result="Partial",
+            action="Provide a valid birth date in Rahkaran, then rerun synchronization.",
+        )
+    if code in (None, ""):
+        _record_employee_issue(
+            item_errors,
+            values,
+            stage="Demographic Validation",
+            field="gender",
+            reason="Rahkaran gender code is empty.",
+            severity="Warning",
+            result="Partial",
+            action="Provide a gender code in Rahkaran, then rerun synchronization.",
+        )
+    if title in (None, ""):
+        _record_employee_issue(
+            item_errors,
+            values,
+            stage="Demographic Validation",
+            field="gender_title",
+            reason="Rahkaran gender title is empty.",
+            severity="Warning",
+            result="Partial",
+            action="Provide a gender title in Rahkaran, then rerun synchronization.",
+        )
+
+
 def _normalize_organization_rows(rows, mapping):
     """Keep the source row intact and expose configured columns under contract keys."""
     aliases = {
@@ -721,6 +830,11 @@ def _employee_values(values, settings, status, dry_run=False, organization=None)
                 frappe.throw(_("Mapped {0} is not a valid report date.").format(fieldname))
         data[fieldname] = value
 
+    if data.get("gender"):
+        data[EMPLOYEE_GENDER_MANAGED_FIELD] = 1
+    if data.get("date_of_birth"):
+        data[EMPLOYEE_BIRTH_DATE_MANAGED_FIELD] = 1
+
     for fieldname, doctype, id_field, title_field in (
         ("department", "Department", DEPARTMENT_EXTERNAL_ID, "department_name"),
         ("designation", "Designation", DESIGNATION_EXTERNAL_ID, "designation_name"),
@@ -851,6 +965,35 @@ def _employee_value_matches(fieldname, current, expected):
         except (TypeError, ValueError):
             return False
     return current == expected
+
+
+def _preserve_manual_demographics(data, employee):
+    """Keep manually maintained values; allow sync-owned and legacy placeholders."""
+    for fieldname, marker in (
+        ("gender", EMPLOYEE_GENDER_MANAGED_FIELD),
+        ("date_of_birth", EMPLOYEE_BIRTH_DATE_MANAGED_FIELD),
+    ):
+        if fieldname not in data:
+            continue
+        current = employee.get(fieldname)
+        managed = bool(employee.get(marker))
+        legacy_placeholder = (
+            fieldname == "date_of_birth"
+            and _employee_value_matches(fieldname, current, "2021-03-21")
+        ) or (
+            fieldname == "gender"
+            and employee.get("gender") == "Male"
+            and _employee_value_matches(
+                "date_of_birth", employee.get("date_of_birth"), "2021-03-21"
+            )
+        )
+        if current in (None, "") or managed or legacy_placeholder:
+            data[marker] = 1
+        else:
+            # A matching manually entered value remains manual so later source
+            # changes do not silently override an administrator's decision.
+            data.pop(fieldname)
+            data.pop(marker, None)
 
 
 def _user_mobile_conflict(mobile, user_name=None):
@@ -1202,6 +1345,7 @@ def _sync_employees(settings, section, organization, dry_run):
             )
             continue
         values["status"] = state
+        _normalize_demographics(values, item_errors)
         canonical.append(values)
 
     manager_graph = _validate_manager_graph(canonical)
@@ -1284,6 +1428,7 @@ def _sync_employees(settings, section, organization, dry_run):
         if dry_run:
             if existing_name:
                 current_employee = frappe.get_doc("Employee", existing_name)
+                _preserve_manual_demographics(data, current_employee)
                 employee_changed = any(
                     value not in (None, "")
                     and not _employee_value_matches(
@@ -1356,6 +1501,9 @@ def _sync_employees(settings, section, organization, dry_run):
                 )
                 continue
             doc = frappe.get_doc({"doctype": "Employee", **data, EMPLOYEE_EXTERNAL_ID: employee_id})
+
+        if existing_name:
+            _preserve_manual_demographics(data, doc)
 
         employee_changed = not existing_name
         changed_values = {}
