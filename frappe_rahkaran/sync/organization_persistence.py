@@ -512,6 +512,48 @@ def _sync_cost_centers(graph, company, *, dry_run=False, code_pattern=None):
                    "The Company root Cost Center is missing.")
         )
         return result
+    company_root_doc = frappe.db.get_value(
+        "Cost Center",
+        company_root,
+        ["company", "parent_cost_center", "is_group"],
+        as_dict=True,
+    )
+    if company_root_doc and company_root_doc.company == company and company_root_doc.is_group:
+        parent_cost_center = company_root
+    else:
+        parent_cost_center = None
+        current_parent = company_root_doc.parent_cost_center if company_root_doc else None
+        if current_parent:
+            parent_doc = frappe.db.get_value(
+                "Cost Center", current_parent, ["company", "is_group"], as_dict=True
+            )
+            if parent_doc and parent_doc.company == company and parent_doc.is_group:
+                parent_cost_center = current_parent
+        if not parent_cost_center:
+            company_group_roots = frappe.get_all(
+                "Cost Center",
+                filters={
+                    "company": company,
+                    "is_group": 1,
+                    "parent_cost_center": ["is", "not set"],
+                },
+                pluck="name",
+                limit=2,
+            )
+            if len(company_group_roots) == 1:
+                parent_cost_center = company_group_roots[0]
+        if not parent_cost_center:
+            result["issues"].append(
+                _issue(
+                    "Cost Center",
+                    "parent_cost_center",
+                    "",
+                    company,
+                    "No unique existing Company Cost Center group can safely contain "
+                    "Rahkaran Cost Centers.",
+                )
+            )
+            return result
     meta = frappe.get_meta("Cost Center")
     if not meta.has_field(RAHKARAN_COST_CENTER_ID_FIELD):
         result["issues"].append(
@@ -613,7 +655,7 @@ def _sync_cost_centers(graph, company, *, dry_run=False, code_pattern=None):
                         "doctype": "Cost Center",
                         "cost_center_name": name,
                         "cost_center_number": code,
-                        "parent_cost_center": company_root,
+                        "parent_cost_center": parent_cost_center,
                         "company": company,
                         "is_group": 0,
                         RAHKARAN_COST_CENTER_ID_FIELD: code,
@@ -1897,6 +1939,7 @@ def _sync_employee_and_department_approvers(
 
     dept_meta = frappe.get_meta("Department")
     managed_row_field = "custom_rahkaran_managed"
+    approver_meta = frappe.get_meta("Department Approver")
     department_tables = {
         "leave_approvers": "Leave Approver",
         "expense_approvers": "Expense Approver",
@@ -1969,7 +2012,7 @@ def _sync_employee_and_department_approvers(
             )
             continue
         approver = next(iter(approvers))
-        if not dept_meta.has_field(managed_row_field):
+        if not approver_meta.has_field(managed_row_field):
             result["issues"].append(
                 _issue("Department", managed_row_field, "", department,
                        "The Department Approver ownership field is not installed.")

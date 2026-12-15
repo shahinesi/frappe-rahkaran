@@ -893,8 +893,16 @@ class TestOrganizationPersistence(FrappeTestCase):
         )
         self.assertEqual(center.cost_center_number, code)
         self.assertEqual(center.cost_center_name, "مرکز هزینه آزمایشی")
-        company_cost_center = frappe.db.get_value("Company", self.company, "cost_center")
-        self.assertEqual(center.parent_cost_center, company_cost_center)
+        company_cost_center = frappe.get_doc(
+            "Cost Center", frappe.db.get_value("Company", self.company, "cost_center")
+        )
+        expected_parent = (
+            company_cost_center.name
+            if company_cost_center.is_group
+            else company_cost_center.parent_cost_center
+        )
+        self.assertEqual(center.parent_cost_center, expected_parent)
+        self.assertTrue(frappe.db.get_value("Cost Center", expected_parent, "is_group"))
         self.assertFalse(center.is_group)
 
         applied = sync_employee_organization(
