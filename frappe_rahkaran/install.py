@@ -85,7 +85,7 @@ def ensure_office_profile_defaults():
         # `dateOfBirth` was the previous source mapping. The verified Rahkaran
         # API now exposes the Jalali `birthDatePersian` field.
         if (
-            report_type == "employee"
+            fieldname == "employee_field_mapping"
             and version < 2
             and parsed.get("date_of_birth") == "dateOfBirth"
         ):
