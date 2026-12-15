@@ -52,6 +52,8 @@ def clear_manual_department_organization_markers(doc, method=None):
         for row in doc.get(table) or []:
             if not row.get(managed_row_field) or not row.name:
                 continue
+            if not frappe.db.exists("Department Approver", row.name):
+                continue
             old_approver = frappe.db.get_value("Department Approver", row.name, "approver")
             if old_approver != (row.approver or None):
                 row.set(managed_row_field, 0)

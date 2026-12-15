@@ -1662,7 +1662,11 @@ def sync_employee_organization(
                 "grade": "employee_grade_links_updated",
                 "reports_to": "reports_to_updated",
                 "payroll_cost_center": "employee_cost_center_links_updated",
-            }.get(fieldname, f"{fieldname}_links_updated")
+            }.get(fieldname)
+            if not counter and not fieldname.startswith("custom_rahkaran_managed_"):
+                counter = f"{fieldname}_links_updated"
+            if not counter:
+                continue
             result[counter] += 1
     department_updates = _sync_department_payroll_cost_centers(
         assignments, complete_snapshot=complete_snapshot, dry_run=dry_run
