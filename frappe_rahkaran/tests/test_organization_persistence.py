@@ -651,16 +651,24 @@ class TestOrganizationPersistence(FrappeTestCase):
             frappe.db.get_value("Employee", employee.name, "designation"), "کارشناس واقعی"
         )
         self.assertEqual(frappe.db.get_value("Employee", employee.name, "reports_to"), manager.name)
+        for fieldname in ("leave_approver", "expense_approver", "shift_request_approver"):
+            self.assertEqual(
+                frappe.db.get_value("Employee", employee.name, fieldname), manager_user.name
+            )
         dept_a = frappe.get_doc("Department", standard["department_map"][f"unit-a-{self.token}"])
         dept_b = frappe.get_doc("Department", standard["department_map"][f"unit-b-{self.token}"])
         self.assertNotEqual(dept_a.name, dept_b.name)
         self.assertIn(f"unit-a-{self.token}", dept_a.department_name)
         self.assertIn(f"unit-b-{self.token}", dept_b.department_name)
         self.assertEqual(frappe.db.get_value("User", manager_user.name, "first_name"), user_before)
-        self.assertEqual(
-            frappe.get_all("Has Role", filters={"parent": manager_user.name}, pluck="role"),
-            roles_before,
+        manager_roles = set(
+            frappe.get_all("Has Role", filters={"parent": manager_user.name}, pluck="role")
         )
+        self.assertTrue(set(roles_before).issubset(manager_roles))
+        self.assertTrue({"Leave Approver", "Expense Approver"}.issubset(manager_roles))
+        for table in ("leave_approvers", "expense_approvers", "shift_request_approver"):
+            self.assertEqual(dept_a.get(table)[0].approver, manager_user.name)
+            self.assertTrue(dept_a.get(table)[0].custom_rahkaran_managed)
 
         repeated = sync_standard_departments_and_designations(graph, self.company)
         reapplied = sync_employee_organization(
@@ -675,6 +683,8 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertEqual(reapplied["department_links_updated"], 0)
         self.assertEqual(reapplied["designation_links_updated"], 0)
         self.assertEqual(reapplied["reports_to_updated"], 0)
+        self.assertEqual(reapplied["employee_approvers_updated"], 0)
+        self.assertEqual(reapplied["department_approvers_updated"], 0)
 
         graph_without_manager = build_organization_graph(
             [
@@ -832,6 +842,200 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertEqual(repeated_standard["employee_groups_created"], 0)
         self.assertEqual(repeated["employee_grade_links_updated"], 0)
         self.assertEqual(repeated["employee_group_members_added"], 0)
+
+    def test_standard_cost_center_upsert_and_employee_payroll_assignment_are_idempotent(self):
+        code = "9" + f"{uuid4().int % 10**11:011d}"
+        cost_center_title = f"{code}-مرکز هزینه آزمایشی"
+        employee = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Cost Center Employee",
+                "employee_number": f"CC-{self.token}",
+                "company": self.company,
+                "gender": self.gender,
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+            }
+        ).insert(ignore_permissions=True)
+        graph = build_organization_graph(
+            [
+                {
+                    "NodeKey": f"cc-unit-{self.token}",
+                    "ParentKey": "",
+                    "NodeType": "واحد",
+                    "DepartmentCode": f"D-{self.token}",
+                    "DepartmentTitle": f"واحد مرکز هزینه {self.token}",
+                },
+                {
+                    "NodeKey": f"cc-post-{self.token}",
+                    "ParentKey": f"cc-unit-{self.token}",
+                    "NodeType": "پست",
+                    "PostTitle": "پست آزمایشی",
+                },
+                {
+                    "NodeKey": f"cc-occupant-{self.token}",
+                    "ParentKey": f"cc-post-{self.token}",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee.employee_number,
+                    "EmployeeName": employee.employee_name,
+                    "CostCenterTitle": cost_center_title,
+                },
+            ]
+        )
+
+        standard = sync_standard_departments_and_designations(graph, self.company)
+        self.assertEqual(standard["cost_centers_created"], 1)
+        center = frappe.db.get_value(
+            "Cost Center", {"custom_rahkaran_cost_center_id": code},
+            ["name", "cost_center_name", "cost_center_number", "parent_cost_center", "is_group"],
+            as_dict=True,
+        )
+        self.assertEqual(center.cost_center_number, code)
+        self.assertEqual(center.cost_center_name, "مرکز هزینه آزمایشی")
+        company_cost_center = frappe.db.get_value("Company", self.company, "cost_center")
+        self.assertEqual(center.parent_cost_center, company_cost_center)
+        self.assertFalse(center.is_group)
+
+        applied = sync_employee_organization(
+            graph,
+            self.company,
+            standard["department_map"],
+            standard["designation_map"],
+            cost_center_map=standard["cost_center_map"],
+        )
+        self.assertEqual(applied["employee_cost_center_links_updated"], 1)
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee.name, "payroll_cost_center"), center.name
+        )
+        self.assertTrue(
+            frappe.db.get_value(
+                "Employee",
+                employee.name,
+                "custom_rahkaran_managed_payroll_cost_center",
+            )
+        )
+        department = standard["department_map"][f"cc-unit-{self.token}"]
+        self.assertEqual(
+            frappe.db.get_value("Department", department, "payroll_cost_center"), center.name
+        )
+        self.assertTrue(
+            frappe.db.get_value(
+                "Department",
+                department,
+                "custom_rahkaran_managed_payroll_cost_center",
+            )
+        )
+
+        repeated_standard = sync_standard_departments_and_designations(graph, self.company)
+        repeated = sync_employee_organization(
+            graph,
+            self.company,
+            repeated_standard["department_map"],
+            repeated_standard["designation_map"],
+            cost_center_map=repeated_standard["cost_center_map"],
+        )
+        self.assertEqual(repeated_standard["cost_centers_created"], 0)
+        self.assertEqual(repeated_standard["cost_centers_updated"], 0)
+        self.assertEqual(repeated["employee_cost_center_links_updated"], 0)
+        self.assertEqual(repeated["department_cost_center_links_updated"], 0)
+
+        changed_title = f"{code}-مرکز هزینه به‌روزشده"
+        changed_graph = build_organization_graph(
+            [
+                {
+                    "NodeKey": f"cc-unit-{self.token}",
+                    "ParentKey": "",
+                    "NodeType": "واحد",
+                    "DepartmentCode": f"D-{self.token}",
+                    "DepartmentTitle": f"واحد مرکز هزینه {self.token}",
+                },
+                {
+                    "NodeKey": f"cc-post-{self.token}",
+                    "ParentKey": f"cc-unit-{self.token}",
+                    "NodeType": "پست",
+                    "PostTitle": "پست آزمایشی",
+                },
+                {
+                    "NodeKey": f"cc-occupant-{self.token}",
+                    "ParentKey": f"cc-post-{self.token}",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee.employee_number,
+                    "EmployeeName": employee.employee_name,
+                    "CostCenterTitle": changed_title,
+                },
+            ]
+        )
+        changed_standard = sync_standard_departments_and_designations(
+            changed_graph, self.company
+        )
+        self.assertEqual(changed_standard["cost_centers_created"], 0)
+        self.assertEqual(changed_standard["cost_centers_updated"], 1)
+        changed = sync_employee_organization(
+            changed_graph,
+            self.company,
+            changed_standard["department_map"],
+            changed_standard["designation_map"],
+            cost_center_map=changed_standard["cost_center_map"],
+        )
+        self.assertEqual(changed["employee_cost_center_links_updated"], 1)
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee.name, "payroll_cost_center"), center.name
+        )
+        self.assertEqual(
+            frappe.db.get_value("Cost Center", center.name, "cost_center_name"),
+            "مرکز هزینه به‌روزشده",
+        )
+
+        blank_cost_center_graph = build_organization_graph(
+            [
+                {
+                    "NodeKey": f"cc-unit-{self.token}",
+                    "ParentKey": "",
+                    "NodeType": "واحد",
+                    "DepartmentCode": f"D-{self.token}",
+                    "DepartmentTitle": f"واحد مرکز هزینه {self.token}",
+                },
+                {
+                    "NodeKey": f"cc-post-{self.token}",
+                    "ParentKey": f"cc-unit-{self.token}",
+                    "NodeType": "پست",
+                    "PostTitle": "پست آزمایشی",
+                },
+                {
+                    "NodeKey": f"cc-occupant-{self.token}",
+                    "ParentKey": f"cc-post-{self.token}",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee.employee_number,
+                    "EmployeeName": employee.employee_name,
+                    "CostCenterTitle": "",
+                },
+            ]
+        )
+        blank_standard = sync_standard_departments_and_designations(
+            blank_cost_center_graph, self.company
+        )
+        cleared = sync_employee_organization(
+            blank_cost_center_graph,
+            self.company,
+            blank_standard["department_map"],
+            blank_standard["designation_map"],
+            cost_center_map=blank_standard["cost_center_map"],
+            complete_snapshot=True,
+        )
+        self.assertEqual(cleared["employee_cost_center_links_updated"], 1)
+        self.assertFalse(
+            frappe.db.get_value("Employee", employee.name, "payroll_cost_center")
+        )
+        self.assertFalse(frappe.db.get_value("Department", department, "payroll_cost_center"))
+
+    def test_cost_center_title_parser_supports_composite_numeric_code(self):
+        from frappe_rahkaran.sync.organization_persistence import _parse_cost_center_title
+
+        self.assertEqual(
+            _parse_cost_center_title("2021-08-مرکز هزینه آزمایشی", None),
+            ("2021-08", "مرکز هزینه آزمایشی"),
+        )
 
     def test_employment_type_reference_is_safe_and_idempotent(self):
         source_id = f"ET-{self.token}"

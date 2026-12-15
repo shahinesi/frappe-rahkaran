@@ -28,6 +28,14 @@ fixtures = [
                     "Employee Group Table-custom_rahkaran_managed",
                     "Employment Type-custom_rahkaran_employment_type_id",
                     "Issue-custom_rahkaran_employee",
+                    "Cost Center-custom_rahkaran_cost_center_id",
+                    "Employee-custom_rahkaran_managed_payroll_cost_center",
+                    "Department-custom_rahkaran_managed_payroll_cost_center",
+                    "Department Approver-custom_rahkaran_managed",
+                    "User-custom_rahkaran_managed_approver_roles",
+                    "Employee-custom_rahkaran_managed_leave_approver",
+                    "Employee-custom_rahkaran_managed_expense_approver",
+                    "Employee-custom_rahkaran_managed_shift_request_approver",
                 ],
             ]
         ],
@@ -57,6 +65,9 @@ doc_events = {
         "validate": "frappe_rahkaran.organization.validate_reports_to_chain",
         "on_update": "frappe_rahkaran.organization.sync_employee_issue_role",
         "on_trash": "frappe_rahkaran.organization.remove_employee_issue_role",
+    },
+    "Department": {
+        "before_save": "frappe_rahkaran.organization.clear_manual_department_organization_markers",
     },
     "Issue": {
         "before_insert": "frappe_rahkaran.issue.set_issue_employee",

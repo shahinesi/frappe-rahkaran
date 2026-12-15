@@ -143,7 +143,12 @@ def link_organization_employees(graph, dry_run=False):
 
 
 def sync_standard_departments_and_designations(
-    graph, company, dry_run=False, *, branch_cost_center_mapping=None
+    graph,
+    company,
+    dry_run=False,
+    *,
+    branch_cost_center_mapping=None,
+    cost_center_code_pattern=None,
 ):
     """Upsert verified Rahkaran units and JobTitle values into standard HR doctypes."""
     from frappe_rahkaran.sync.organization_persistence import (
@@ -155,6 +160,7 @@ def sync_standard_departments_and_designations(
         company,
         dry_run=dry_run,
         branch_cost_center_mapping=branch_cost_center_mapping,
+        cost_center_code_pattern=cost_center_code_pattern,
     )
 
 
@@ -168,6 +174,7 @@ def sync_employee_organization(
     employee_grade_map=None,
     employee_group_map=None,
     branch_map=None,
+    cost_center_map=None,
     complete_snapshot=False,
 ):
     """Apply verified standard HR links to existing Employees."""
@@ -184,6 +191,7 @@ def sync_employee_organization(
         employee_grade_map=employee_grade_map,
         employee_group_map=employee_group_map,
         branch_map=branch_map,
+        cost_center_map=cost_center_map,
         complete_snapshot=complete_snapshot,
     )
 

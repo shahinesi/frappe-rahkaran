@@ -6,14 +6,55 @@ EMPLOYEE_MOBILE_MANAGED_FIELD = "custom_rahkaran_mobile_managed"
 
 
 def clear_manual_employee_mobile_marker(doc, method=None):
-    """Stop importing source phones after a user manually edits Employee.cell_number."""
+    """Stop importing manually edited Employee fields from Rahkaran."""
     if getattr(frappe.flags, "rahkaran_mobile_sync", False) or not doc.name:
         return
-    old_mobile = frappe.db.get_value("Employee", doc.name, "cell_number")
-    if (old_mobile or "") != (doc.cell_number or "") and doc.get(
-        EMPLOYEE_MOBILE_MANAGED_FIELD
-    ):
-        doc.set(EMPLOYEE_MOBILE_MANAGED_FIELD, 0)
+    fields = {
+        "cell_number": EMPLOYEE_MOBILE_MANAGED_FIELD,
+        "payroll_cost_center": "custom_rahkaran_managed_payroll_cost_center",
+        "leave_approver": "custom_rahkaran_managed_leave_approver",
+        "expense_approver": "custom_rahkaran_managed_expense_approver",
+        "shift_request_approver": "custom_rahkaran_managed_shift_request_approver",
+    }
+    meta = frappe.get_meta("Employee")
+    fields = {
+        fieldname: marker
+        for fieldname, marker in fields.items()
+        if meta.has_field(fieldname) and meta.has_field(marker)
+    }
+    if not fields:
+        return
+    old = frappe.db.get_value("Employee", doc.name, list(fields), as_dict=True)
+    if not old:
+        return
+    for fieldname, marker in fields.items():
+        if (old.get(fieldname) or "") != (doc.get(fieldname) or "") and doc.get(marker):
+            doc.set(marker, 0)
+
+
+def clear_manual_department_organization_markers(doc, method=None):
+    """Preserve manually edited department cost centers and approver rows."""
+    if getattr(frappe.flags, "rahkaran_org_sync", False) or not doc.name:
+        return
+    meta = frappe.get_meta("Department")
+    marker = "custom_rahkaran_managed_payroll_cost_center"
+    if meta.has_field("payroll_cost_center") and meta.has_field(marker):
+        old_cost_center = frappe.db.get_value("Department", doc.name, "payroll_cost_center")
+        if (old_cost_center or "") != (doc.get("payroll_cost_center") or "") and doc.get(marker):
+            doc.set(marker, 0)
+
+    managed_row_field = "custom_rahkaran_managed"
+    if not frappe.get_meta("Department Approver").has_field(managed_row_field):
+        return
+    for table in ("shift_request_approver", "leave_approvers", "expense_approvers"):
+        if not meta.has_field(table):
+            continue
+        for row in doc.get(table) or []:
+            if not row.get(managed_row_field) or not row.name:
+                continue
+            old_approver = frappe.db.get_value("Department Approver", row.name, "approver")
+            if old_approver != (row.approver or None):
+                row.set(managed_row_field, 0)
 
 
 def ensure_employee_issue_role():

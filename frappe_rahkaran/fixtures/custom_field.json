@@ -141,5 +141,96 @@
   "no_copy": 1,
   "in_list_view": 0,
   "search_index": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Cost Center-custom_rahkaran_cost_center_id",
+  "dt": "Cost Center",
+  "fieldname": "custom_rahkaran_cost_center_id",
+  "label": "Rahkaran Cost Center ID",
+  "fieldtype": "Data",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1,
+  "unique": 1,
+  "search_index": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee-custom_rahkaran_managed_payroll_cost_center",
+  "dt": "Employee",
+  "fieldname": "custom_rahkaran_managed_payroll_cost_center",
+  "label": "Rahkaran Payroll Cost Center Managed",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Department-custom_rahkaran_managed_payroll_cost_center",
+  "dt": "Department",
+  "fieldname": "custom_rahkaran_managed_payroll_cost_center",
+  "label": "Rahkaran Payroll Cost Center Managed",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Department Approver-custom_rahkaran_managed",
+  "dt": "Department Approver",
+  "fieldname": "custom_rahkaran_managed",
+  "label": "Managed by Rahkaran Integration",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "User-custom_rahkaran_managed_approver_roles",
+  "dt": "User",
+  "fieldname": "custom_rahkaran_managed_approver_roles",
+  "label": "Rahkaran Managed Approver Roles",
+  "fieldtype": "Code",
+  "options": "JSON",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee-custom_rahkaran_managed_leave_approver",
+  "dt": "Employee",
+  "fieldname": "custom_rahkaran_managed_leave_approver",
+  "label": "Rahkaran Leave Approver Managed",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee-custom_rahkaran_managed_expense_approver",
+  "dt": "Employee",
+  "fieldname": "custom_rahkaran_managed_expense_approver",
+  "label": "Rahkaran Expense Approver Managed",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Employee-custom_rahkaran_managed_shift_request_approver",
+  "dt": "Employee",
+  "fieldname": "custom_rahkaran_managed_shift_request_approver",
+  "label": "Rahkaran Shift Request Approver Managed",
+  "fieldtype": "Check",
+  "read_only": 1,
+  "no_copy": 1,
+  "hidden": 1
  }
 ]

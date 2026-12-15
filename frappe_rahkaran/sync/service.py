@@ -324,12 +324,20 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts):
     full_name = values.get("full_name") or " ".join(
         part for part in (values.get("first_name"), values.get("last_name")) if part
     )
+    # Preserve the current account state when Employee validation fails. A
+    # pending HR record must not disable an already-enabled managed account.
+    existing_user = _find_one("User", {"username": national_id}, "User")
+    pending_status = (
+        "Active"
+        if existing_user and frappe.db.get_value("User", existing_user, "enabled")
+        else "Inactive"
+    )
     try:
         user_name, user_result = _upsert_user_isolated(
             national_id,
             str(full_name),
             values.get("mobile_no"),
-            "Inactive",
+            pending_status,
             settings,
             dry_run,
         )
@@ -775,11 +783,13 @@ def _save_user_from_sync(doc):
         frappe.flags.rahkaran_mobile_sync = previous_mobile
 
 
-def _save_employee_from_sync(doc):
+def _save_employee_from_sync(doc, values):
+    """Persist only mapped Employee fields, avoiding unrelated HR validation."""
     previous = getattr(frappe.flags, "rahkaran_mobile_sync", False)
     frappe.flags.rahkaran_mobile_sync = True
     try:
-        doc.save(ignore_permissions=True)
+        if values:
+            frappe.db.set_value("Employee", doc.name, values, update_modified=True)
     finally:
         frappe.flags.rahkaran_mobile_sync = previous
 
@@ -1329,22 +1339,34 @@ def _sync_employees(settings, section, organization, dry_run):
             doc = frappe.get_doc({"doctype": "Employee", **data, EMPLOYEE_EXTERNAL_ID: employee_id})
 
         employee_changed = not existing_name
+        changed_values = {}
         for fieldname, value in data.items():
             if value not in (None, ""):
                 if not _employee_value_matches(fieldname, doc.get(fieldname), value):
                     employee_changed = True
+                    changed_values[fieldname] = value
                 setattr(doc, fieldname, value)
-        employee_changed = (
-            _apply_source_mobile(
-                doc,
-                "cell_number",
-                EMPLOYEE_MOBILE_MANAGED_FIELD,
-                values.get("mobile_no"),
+        if existing_name and any(field in changed_values for field in ("first_name", "last_name")):
+            changed_values["employee_name"] = " ".join(
+                part
+                for part in (doc.get("first_name"), doc.get("middle_name"), doc.get("last_name"))
+                if part
             )
-            or employee_changed
+        mobile_changed = _apply_source_mobile(
+            doc,
+            "cell_number",
+            EMPLOYEE_MOBILE_MANAGED_FIELD,
+            values.get("mobile_no"),
         )
+        if mobile_changed:
+            changed_values["cell_number"] = doc.cell_number
+            changed_values[EMPLOYEE_MOBILE_MANAGED_FIELD] = doc.get(
+                EMPLOYEE_MOBILE_MANAGED_FIELD
+            )
+            employee_changed = True
         if doc.get(EMPLOYEE_EXTERNAL_ID) != employee_id:
             employee_changed = True
+            changed_values[EMPLOYEE_EXTERNAL_ID] = employee_id
         setattr(doc, EMPLOYEE_EXTERNAL_ID, employee_id)
 
         employee_action = "created" if not existing_name else "unchanged"
@@ -1352,7 +1374,7 @@ def _sync_employees(settings, section, organization, dry_run):
             frappe.db.savepoint("rahkaran_employee_row")
             try:
                 if existing_name:
-                    _save_employee_from_sync(doc)
+                    _save_employee_from_sync(doc, changed_values)
                     employee_action = "updated"
                     counts["employees_updated"] += 1
                 else:
@@ -1669,6 +1691,14 @@ def _sync_outcome_status(dry_run, records_read, employee_counts, organization, w
             "branches_created",
             "employee_grade_links_updated",
             "branch_links_updated",
+            "cost_centers_created",
+            "cost_centers_updated",
+            "employee_cost_center_links_updated",
+            "department_cost_center_links_updated",
+            "employee_approvers_updated",
+            "department_approvers_updated",
+            "approver_roles_added",
+            "approver_roles_removed",
             "organization_nodes_created",
             "organization_nodes_updated",
             "department_links_updated",
@@ -1700,6 +1730,8 @@ def _sync_organization(settings, dry_run):
             "employee_grades_updated": 0,
             "branches_created": 0,
             "branches_unchanged": 0,
+            "cost_centers_created": 0,
+            "cost_centers_updated": 0,
             "organization_skipped": 0,
             "employee_facts": {},
             "ambiguous_employee_facts": set(),
@@ -1710,6 +1742,7 @@ def _sync_organization(settings, dry_run):
             "standard_employee_grade_map": {},
             "standard_employee_group_map": {},
             "standard_branch_map": {},
+            "standard_cost_center_map": {},
             "item_errors": [],
             "organization_conflicts": 0,
             "organization_snapshot_complete": False,
@@ -1763,6 +1796,7 @@ def _sync_organization(settings, dry_run):
             or json.dumps(BRANCH_COST_CENTER_MAPPING_DEFAULTS, ensure_ascii=False),
             _("Branch Cost Center Mapping"),
         ),
+        cost_center_code_pattern=_setting(settings, "cost_center_code_pattern"),
     )
     item_errors = []
     for parent_key in graph["missing_parents"]:
@@ -1813,6 +1847,8 @@ def _sync_organization(settings, dry_run):
         "employee_grades_updated": standard["employee_grades_updated"],
         "branches_created": standard["branches_created"],
         "branches_unchanged": standard["branches_unchanged"],
+        "cost_centers_created": standard["cost_centers_created"],
+        "cost_centers_updated": standard["cost_centers_updated"],
         "department_links_updated": 0,
         "designation_links_updated": 0,
         "employee_grade_links_updated": 0,
@@ -1832,6 +1868,7 @@ def _sync_organization(settings, dry_run):
         "standard_employee_grade_map": standard["employee_grade_map"],
         "standard_employee_group_map": standard["employee_group_map"],
         "standard_branch_map": standard["branch_map"],
+        "standard_cost_center_map": standard["cost_center_map"],
         "item_errors": item_errors,
         "organization_conflicts": len(ambiguous),
         "organization_snapshot_complete": snapshot_complete,
@@ -1936,6 +1973,8 @@ def run_sync(dry_run=False, retry_of=None):
                 "employee_grades_updated": 0,
                 "branches_created": 0,
                 "branches_unchanged": 0,
+                "cost_centers_created": 0,
+                "cost_centers_updated": 0,
                 "organization_skipped": 0,
                 "employee_facts": {},
                 "ambiguous_employee_facts": set(),
@@ -1962,6 +2001,7 @@ def run_sync(dry_run=False, retry_of=None):
                 "standard_employee_grade_map": {},
                 "standard_employee_group_map": {},
                 "standard_branch_map": {},
+                "standard_cost_center_map": {},
                 "warnings": [_("Organization report unavailable: {0}").format(_safe_error(exc))],
             }
         try:
@@ -1986,6 +2026,7 @@ def run_sync(dry_run=False, retry_of=None):
                     employee_grade_map=organization.get("standard_employee_grade_map", {}),
                     employee_group_map=organization.get("standard_employee_group_map", {}),
                     branch_map=organization.get("standard_branch_map", {}),
+                    cost_center_map=organization.get("standard_cost_center_map", {}),
                     complete_snapshot=organization.get("organization_snapshot_complete", False),
                 )
                 for fieldname in (
@@ -1996,6 +2037,12 @@ def run_sync(dry_run=False, retry_of=None):
                     "employee_group_members_added",
                     "employee_group_members_removed",
                     "employee_group_members_unchanged",
+                    "employee_cost_center_links_updated",
+                    "department_cost_center_links_updated",
+                    "employee_approvers_updated",
+                    "department_approvers_updated",
+                    "approver_roles_added",
+                    "approver_roles_removed",
                     "reports_to_updated",
                     "employees_organization_unchanged",
                     "employees_organization_skipped",
@@ -2029,6 +2076,7 @@ def run_sync(dry_run=False, retry_of=None):
             + organization.get("employee_grades_created", 0)
             + organization.get("employee_grades_updated", 0)
             + organization.get("branches_created", 0)
+            + organization.get("cost_centers_created", 0)
         )
         updated = (
             employee_counts["employees_updated"]
@@ -2044,6 +2092,13 @@ def run_sync(dry_run=False, retry_of=None):
             + organization.get("department_links_updated", 0)
             + organization.get("designation_links_updated", 0)
             + organization.get("reports_to_updated", 0)
+            + organization.get("cost_centers_updated", 0)
+            + organization.get("employee_cost_center_links_updated", 0)
+            + organization.get("department_cost_center_links_updated", 0)
+            + organization.get("employee_approvers_updated", 0)
+            + organization.get("department_approvers_updated", 0)
+            + organization.get("approver_roles_added", 0)
+            + organization.get("approver_roles_removed", 0)
         )
         organization_links = organization.get("employee_links", {})
         organization_details = organization.get("item_errors", [])
@@ -2099,6 +2154,18 @@ def run_sync(dry_run=False, retry_of=None):
             employee_grade_links_updated=organization.get("employee_grade_links_updated", 0),
             employee_branch_links_updated=organization.get("branch_links_updated", 0),
             branches_created=organization.get("branches_created", 0),
+            cost_centers_created=organization.get("cost_centers_created", 0),
+            cost_centers_updated=organization.get("cost_centers_updated", 0),
+            employee_cost_center_links_updated=organization.get(
+                "employee_cost_center_links_updated", 0
+            ),
+            department_cost_center_links_updated=organization.get(
+                "department_cost_center_links_updated", 0
+            ),
+            employee_approvers_updated=organization.get("employee_approvers_updated", 0),
+            department_approvers_updated=organization.get("department_approvers_updated", 0),
+            approver_roles_added=organization.get("approver_roles_added", 0),
+            approver_roles_removed=organization.get("approver_roles_removed", 0),
             employment_types_created=employee_counts.get("employment_types_created", 0),
             employment_types_updated=employee_counts.get("employment_types_updated", 0),
             employee_departments_updated=organization.get("department_links_updated", 0),

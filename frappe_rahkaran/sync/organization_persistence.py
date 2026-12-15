@@ -1,6 +1,7 @@
 """Idempotent persistence for validated Rahkaran organization snapshots."""
 
 import json
+import re
 
 import frappe
 from frappe import _
@@ -178,7 +179,12 @@ def link_organization_employees(graph, dry_run=False):
 
 
 def sync_standard_departments_and_designations(
-    graph, company, dry_run=False, *, branch_cost_center_mapping=None
+    graph,
+    company,
+    dry_run=False,
+    *,
+    branch_cost_center_mapping=None,
+    cost_center_code_pattern=None,
 ):
     """Upsert standard HR records using only verified node kinds and source keys."""
     from collections import Counter
@@ -206,6 +212,10 @@ def sync_standard_departments_and_designations(
         "branches_created": 0,
         "branches_unchanged": 0,
         "branch_map": {},
+        "cost_centers_created": 0,
+        "cost_centers_updated": 0,
+        "cost_centers_unchanged": 0,
+        "cost_center_map": {},
         "issues": [],
     }
     if not company or not frappe.db.exists("Company", company):
@@ -430,6 +440,195 @@ def sync_standard_departments_and_designations(
     result["branches_unchanged"] = branches["branches_unchanged"]
     result["branch_map"] = branches["branch_map"]
     result["issues"].extend(branches["issues"])
+    cost_centers = _sync_cost_centers(
+        graph,
+        company,
+        dry_run=dry_run,
+        code_pattern=cost_center_code_pattern,
+    )
+    for key in (
+        "cost_centers_created",
+        "cost_centers_updated",
+        "cost_centers_unchanged",
+        "cost_center_map",
+    ):
+        result[key] = cost_centers[key]
+    result["issues"].extend(cost_centers["issues"])
+    return result
+
+
+DEFAULT_COST_CENTER_CODE_PATTERN = (
+    r"^(?P<code>[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)-(?P<name>.+)$"
+)
+RAHKARAN_COST_CENTER_ID_FIELD = "custom_rahkaran_cost_center_id"
+
+
+def _parse_cost_center_title(value, pattern):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(_("Cost center title is empty."))
+    match = re.fullmatch(pattern or DEFAULT_COST_CENTER_CODE_PATTERN, value.strip())
+    if not match or not match.groupdict().get("code") or not match.groupdict().get("name"):
+        raise ValueError(
+            _("Cost center title does not match the configured code and name pattern.")
+        )
+    code = match.group("code").strip()
+    name = match.group("name").strip()
+    if not code or not name:
+        raise ValueError(_("Cost center code and name are both required."))
+    return code, name
+
+
+def _sync_cost_centers(graph, company, *, dry_run=False, code_pattern=None):
+    """Upsert cost centers without inferring any financial parent hierarchy."""
+    result = {
+        "cost_centers_created": 0,
+        "cost_centers_updated": 0,
+        "cost_centers_unchanged": 0,
+        "cost_center_map": {},
+        "issues": [],
+    }
+    pattern = (code_pattern or DEFAULT_COST_CENTER_CODE_PATTERN).strip()
+    try:
+        compiled = re.compile(pattern)
+        if "code" not in compiled.groupindex or "name" not in compiled.groupindex:
+            raise ValueError(_("The pattern must define named code and name groups."))
+    except (re.error, ValueError) as exc:
+        result["issues"].append(
+            _issue("Organization Report", "cost_center_code_pattern", "", pattern,
+                   "The configured Cost Center code pattern is invalid.", str(exc))
+        )
+        return result
+
+    if not frappe.db.exists("Company", company):
+        result["issues"].append(
+            _issue("Cost Center", "company", "", company,
+                   "The configured Company does not exist.")
+        )
+        return result
+    company_root = frappe.db.get_value("Company", company, "cost_center")
+    if not company_root or not frappe.db.exists("Cost Center", company_root):
+        result["issues"].append(
+            _issue("Cost Center", "parent_cost_center", "", company,
+                   "The Company root Cost Center is missing.")
+        )
+        return result
+    meta = frappe.get_meta("Cost Center")
+    if not meta.has_field(RAHKARAN_COST_CENTER_ID_FIELD):
+        result["issues"].append(
+            _issue("Cost Center", RAHKARAN_COST_CENTER_ID_FIELD, "", "",
+                   "Rahkaran Cost Center identifier field is not installed.")
+        )
+        return result
+
+    source_titles = sorted({
+        _node_text(node.get("CostCenterTitle"))
+        for node in graph["nodes"].values()
+        if node.get("NodeType") == "متصدی" and _node_text(node.get("CostCenterTitle"))
+    })
+    parsed = {}
+    code_sources = {}
+    for title in source_titles:
+        try:
+            code, name = _parse_cost_center_title(title, pattern)
+        except Exception as exc:
+            result["issues"].append(
+                _issue("Cost Center", "CostCenterTitle", "", title,
+                       "The source Cost Center could not be parsed.", str(exc))
+            )
+            continue
+        code_sources.setdefault(code, set()).add(title)
+        parsed[title] = (code, name)
+
+    conflicts = {code for code, titles in code_sources.items() if len(titles) > 1}
+    for code in conflicts:
+        titles = sorted(code_sources[code])
+        for title in titles:
+            result["issues"].append(
+                _issue("Cost Center", "cost_center_number", "", title,
+                       "Different source titles resolve to the same Cost Center number.", code)
+            )
+            parsed.pop(title, None)
+
+    for index, (title, (code, name)) in enumerate(sorted(parsed.items())):
+        try:
+            matches = frappe.get_all(
+                "Cost Center",
+                filters={RAHKARAN_COST_CENTER_ID_FIELD: code, "company": company},
+                fields=[
+                    "name",
+                    "cost_center_name",
+                    "cost_center_number",
+                    "parent_cost_center",
+                    "is_group",
+                ],
+                limit=2,
+            )
+            if len(matches) > 1:
+                raise ValueError(_("More than one Cost Center uses this Rahkaran code."))
+            existing = matches[0] if matches else None
+            if not existing:
+                number_matches = frappe.get_all(
+                    "Cost Center",
+                    filters={"cost_center_number": code, "company": company},
+                    fields=["name", "cost_center_name", RAHKARAN_COST_CENTER_ID_FIELD],
+                    limit=2,
+                )
+                if len(number_matches) > 1:
+                    raise ValueError(_("The Cost Center number is already ambiguous."))
+                if number_matches:
+                    match = number_matches[0]
+                    if match.cost_center_name != name or match.get(RAHKARAN_COST_CENTER_ID_FIELD):
+                        raise ValueError(
+                            _("The Cost Center number is already bound to another record.")
+                        )
+                    existing = match
+
+            if existing:
+                changed = {}
+                if existing.cost_center_name != name:
+                    changed["cost_center_name"] = name
+                if not frappe.db.get_value(
+                    "Cost Center", existing.name, RAHKARAN_COST_CENTER_ID_FIELD
+                ):
+                    changed[RAHKARAN_COST_CENTER_ID_FIELD] = code
+                if changed and not dry_run:
+                    frappe.db.savepoint(f"rahkaran_cost_center_{index}")
+                    try:
+                        frappe.db.set_value(
+                            "Cost Center", existing.name, changed, update_modified=True
+                        )
+                    except Exception:
+                        frappe.db.rollback(save_point=f"rahkaran_cost_center_{index}")
+                        raise
+                result["cost_centers_updated" if changed else "cost_centers_unchanged"] += 1
+                result["cost_center_map"][title] = existing.name
+                continue
+
+            if dry_run:
+                result["cost_center_map"][title] = f"{code} - {name} - {company}"
+            else:
+                frappe.db.savepoint(f"rahkaran_cost_center_{index}")
+                try:
+                    doc = frappe.get_doc({
+                        "doctype": "Cost Center",
+                        "cost_center_name": name,
+                        "cost_center_number": code,
+                        "parent_cost_center": company_root,
+                        "company": company,
+                        "is_group": 0,
+                        RAHKARAN_COST_CENTER_ID_FIELD: code,
+                    })
+                    doc.insert(ignore_permissions=True)
+                    result["cost_center_map"][title] = doc.name
+                except Exception:
+                    frappe.db.rollback(save_point=f"rahkaran_cost_center_{index}")
+                    raise
+            result["cost_centers_created"] += 1
+        except Exception as exc:
+            result["issues"].append(
+                _issue("Cost Center", "CostCenterTitle", "", title,
+                       "ERPNext rejected the Cost Center update.", str(exc))
+            )
     return result
 
 
@@ -1026,12 +1225,14 @@ def sync_employee_organization(
     employee_grade_map=None,
     employee_group_map=None,
     branch_map=None,
+    cost_center_map=None,
     complete_snapshot=False,
 ):
     """Update existing Employees' HR references from validated source rows."""
     employee_grade_map = employee_grade_map or {}
     employee_group_map = employee_group_map or {}
     branch_map = branch_map or {}
+    cost_center_map = cost_center_map or {}
     result = {
         "department_links_updated": 0,
         "designation_links_updated": 0,
@@ -1041,6 +1242,12 @@ def sync_employee_organization(
         "employee_group_members_removed": 0,
         "employee_group_members_unchanged": 0,
         "reports_to_updated": 0,
+        "employee_cost_center_links_updated": 0,
+        "department_cost_center_links_updated": 0,
+        "employee_approvers_updated": 0,
+        "department_approvers_updated": 0,
+        "approver_roles_added": 0,
+        "approver_roles_removed": 0,
         "employees_organization_unchanged": 0,
         "employees_organization_skipped": 0,
         "issues": [],
@@ -1066,6 +1273,13 @@ def sync_employee_organization(
                 "grade",
                 "reports_to",
                 "employee_name",
+                "department",
+                "payroll_cost_center",
+                "custom_rahkaran_managed_payroll_cost_center",
+                "leave_approver",
+                "expense_approver",
+                "shift_request_approver",
+                "user_id",
             ],
             limit_page_length=50000,
         ):
@@ -1122,6 +1336,7 @@ def sync_employee_organization(
             "branch": None,
             "grade": None,
             "reports_to": None,
+            "payroll_cost_center": None,
         }
         parent_key = node.get("ParentKey")
         post = nodes.get(parent_key)
@@ -1225,6 +1440,25 @@ def sync_employee_organization(
         if code in branch_map:
             candidate["branch"] = branch_map[code]
 
+        source_cost_center = _node_text(node.get("CostCenterTitle"))
+        if source_cost_center:
+            candidate["payroll_cost_center"] = cost_center_map.get(source_cost_center)
+            if not candidate["payroll_cost_center"]:
+                result["issues"].append(
+                    _issue(
+                        "Employee",
+                        "payroll_cost_center",
+                        code,
+                        row_name,
+                        "The source CostCenterTitle has no valid standard Cost Center.",
+                        source_cost_center,
+                    )
+                )
+        elif complete_snapshot:
+            # A blank source value is authoritative only for a complete snapshot;
+            # the ownership marker below protects manually maintained values.
+            candidate["payroll_cost_center"] = None
+
         # A post's ParentKey chain is the authoritative organizational path.
         # Empty post nodes may be traversed to the nearest occupied ancestor post;
         # never select among multiple occupants or infer from titles/rank.
@@ -1256,7 +1490,14 @@ def sync_employee_organization(
     assignments = {}
     for code, candidates in candidates_by_code.items():
         field_values = {}
-        for fieldname in ("department", "designation", "branch", "grade", "reports_to"):
+        for fieldname in (
+            "department",
+            "designation",
+            "branch",
+            "grade",
+            "reports_to",
+            "payroll_cost_center",
+        ):
             values = {candidate[fieldname] for _employee, candidate, _node, _name in candidates}
             if len(values) > 1:
                 result["employees_organization_skipped"] += 1
@@ -1318,7 +1559,32 @@ def sync_employee_organization(
             )
         if not values:
             continue
-        current = frappe.db.get_value("Employee", employee_name, list(values), as_dict=True) or {}
+        current_fields = list(values)
+        if "payroll_cost_center" in values:
+            current_fields.append("custom_rahkaran_managed_payroll_cost_center")
+        current = (
+            frappe.db.get_value("Employee", employee_name, current_fields, as_dict=True) or {}
+        )
+        if "payroll_cost_center" in values:
+            expected_center = values["payroll_cost_center"]
+            managed_center = bool(current.get("custom_rahkaran_managed_payroll_cost_center"))
+            current_center = current.get("payroll_cost_center")
+            if expected_center and current_center and not managed_center:
+                if current_center != expected_center:
+                    result["issues"].append(
+                        _issue(
+                            "Employee",
+                            "payroll_cost_center",
+                            code,
+                            row_name,
+                            "A manually assigned Employee Cost Center was preserved.",
+                        )
+                    )
+                values.pop("payroll_cost_center", None)
+            elif expected_center:
+                values["custom_rahkaran_managed_payroll_cost_center"] = 1
+            elif complete_snapshot and managed_center:
+                values["custom_rahkaran_managed_payroll_cost_center"] = 0
         changed = {field: value for field, value in values.items() if current.get(field) != value}
         if not changed:
             result["employees_organization_unchanged"] += 1
@@ -1353,8 +1619,30 @@ def sync_employee_organization(
             counter = {
                 "grade": "employee_grade_links_updated",
                 "reports_to": "reports_to_updated",
+                "payroll_cost_center": "employee_cost_center_links_updated",
             }.get(fieldname, f"{fieldname}_links_updated")
             result[counter] += 1
+    department_updates = _sync_department_payroll_cost_centers(
+        assignments, complete_snapshot=complete_snapshot, dry_run=dry_run
+    )
+    result["department_cost_center_links_updated"] = department_updates["updated"]
+    result["issues"].extend(department_updates["issues"])
+
+    approvers = _sync_employee_and_department_approvers(
+        assignments,
+        employees_by_code,
+        department_map,
+        complete_snapshot=complete_snapshot,
+        dry_run=dry_run,
+    )
+    for fieldname in (
+        "employee_approvers_updated",
+        "department_approvers_updated",
+        "approver_roles_added",
+        "approver_roles_removed",
+    ):
+        result[fieldname] = approvers[fieldname]
+    result["issues"].extend(approvers["issues"])
     if not dry_run and (
         result["department_links_updated"]
         or result["designation_links_updated"]
@@ -1375,6 +1663,424 @@ def sync_employee_organization(
             result["issues"].extend(value)
         else:
             result[fieldname] = value
+    return result
+
+
+def _sync_department_payroll_cost_centers(assignments, *, complete_snapshot, dry_run=False):
+    result = {"updated": 0, "issues": []}
+    centers_by_department = {}
+    for _employee_name, (_code, _row_name, values) in assignments.items():
+        department = values.get("department")
+        center = values.get("payroll_cost_center")
+        if department and center:
+            centers_by_department.setdefault(department, set()).add(center)
+
+    marker = "custom_rahkaran_managed_payroll_cost_center"
+    if not frappe.get_meta("Department").has_field(marker):
+        if centers_by_department:
+            result["issues"].append(
+                _issue("Department", marker, "", "",
+                       "The Department Cost Center ownership field is not installed.")
+            )
+        return result
+
+    managed_departments = set()
+    if complete_snapshot:
+        managed_departments = set(
+            frappe.get_all(
+                "Department",
+                filters={marker: 1},
+                pluck="name",
+                limit_page_length=50000,
+            )
+        )
+    for department in sorted(set(centers_by_department) | managed_departments):
+        centers = centers_by_department.get(department, set())
+        if not centers:
+            if not complete_snapshot or department not in managed_departments:
+                continue
+            current = frappe.db.get_value(
+                "Department", department, ["payroll_cost_center", marker], as_dict=True
+            )
+            if not current or not current.get(marker):
+                continue
+            if dry_run:
+                result["updated"] += 1
+                continue
+            savepoint = f"rahkaran_department_cc_clear_{len(result['issues'])}"
+            frappe.db.savepoint(savepoint)
+            try:
+                frappe.db.set_value(
+                    "Department",
+                    department,
+                    {"payroll_cost_center": None, marker: 0},
+                    update_modified=True,
+                )
+                result["updated"] += 1
+            except Exception as exc:
+                frappe.db.rollback(save_point=savepoint)
+                result["issues"].append(
+                    _issue(
+                        "Department",
+                        "payroll_cost_center",
+                        "",
+                        department,
+                        "An obsolete integration-managed Department Cost Center "
+                        "could not be cleared.",
+                        str(exc),
+                    )
+                )
+            continue
+        if len(centers) != 1:
+            result["issues"].append(
+                _issue(
+                    "Department",
+                    "payroll_cost_center",
+                    "",
+                    department,
+                    "Employees in this Department use multiple source Cost Centers; "
+                    "no default was assigned.",
+                )
+            )
+            continue
+        expected = next(iter(centers))
+        current = frappe.db.get_value(
+            "Department", department, ["payroll_cost_center", marker], as_dict=True
+        )
+        if not current:
+            continue
+        if current.payroll_cost_center == expected:
+            continue
+        if current.payroll_cost_center and not current.get(marker):
+            result["issues"].append(
+                _issue("Department", "payroll_cost_center", "", department,
+                       "A manually maintained Department Cost Center was preserved.")
+            )
+            continue
+        if dry_run:
+            result["updated"] += 1
+            continue
+        frappe.db.savepoint("rahkaran_department_payroll_cost_center")
+        try:
+            frappe.db.set_value(
+                "Department",
+                department,
+                {"payroll_cost_center": expected, marker: 1},
+                update_modified=True,
+            )
+            result["updated"] += 1
+        except Exception as exc:
+            frappe.db.rollback(save_point="rahkaran_department_payroll_cost_center")
+            result["issues"].append(
+                _issue("Department", "payroll_cost_center", "", department,
+                       "ERPNext rejected the Department Cost Center update.", str(exc))
+            )
+    return result
+
+
+def _sync_employee_and_department_approvers(
+    assignments, employees_by_code, department_map, *, complete_snapshot, dry_run=False
+):
+    """Set standard approver links only from a verified reports_to Employee."""
+    result = {
+        "employee_approvers_updated": 0,
+        "department_approvers_updated": 0,
+        "approver_roles_added": 0,
+        "approver_roles_removed": 0,
+        "issues": [],
+    }
+    employee_meta = frappe.get_meta("Employee")
+    approver_fields = {
+        "leave_approver": ("custom_rahkaran_managed_leave_approver", "Leave Approver"),
+        "expense_approver": ("custom_rahkaran_managed_expense_approver", "Expense Approver"),
+        "shift_request_approver": (
+            "custom_rahkaran_managed_shift_request_approver",
+            "Leave Approver",
+        ),
+    }
+    desired_roles = {}
+    managers_by_department = {}
+    for employee_index, (employee_name, (code, row_name, values)) in enumerate(
+        assignments.items()
+    ):
+        if "reports_to" not in values:
+            continue
+        manager_name = values.get("reports_to")
+        desired_user = None
+        if manager_name:
+            manager = frappe.db.get_value(
+                "Employee", manager_name, ["user_id", "status", "employee_name"], as_dict=True
+            )
+            if manager and manager.status == "Active" and manager.user_id:
+                user = frappe.db.get_value("User", manager.user_id, ["enabled"], as_dict=True)
+                if user and user.enabled and employee_name != manager_name:
+                    desired_user = manager.user_id
+                else:
+                    result["issues"].append(
+                        _issue("Employee", "reports_to", code, row_name,
+                               "The direct manager has no enabled User account.", manager_name)
+                    )
+            elif manager:
+                result["issues"].append(
+                    _issue(
+                        "Employee",
+                        "reports_to",
+                        code,
+                        row_name,
+                        "The direct manager is not an active Employee with a valid User.",
+                        manager_name,
+                    )
+                )
+            else:
+                result["issues"].append(
+                    _issue("Employee", "reports_to", code, row_name,
+                           "The direct manager Employee could not be resolved.", manager_name)
+                )
+
+        department = values.get("department") or frappe.db.get_value(
+            "Employee", employee_name, "department"
+        )
+        if desired_user and department:
+            managers_by_department.setdefault(department, set()).add(desired_user)
+
+        changed = {}
+        for fieldname, (marker, _role) in approver_fields.items():
+            if not employee_meta.has_field(fieldname) or not employee_meta.has_field(marker):
+                result["issues"].append(
+                    _issue(
+                        "Employee",
+                        fieldname,
+                        code,
+                        row_name,
+                        "The standard approver field or Rahkaran ownership marker is unavailable.",
+                    )
+                )
+                continue
+            current = frappe.db.get_value(
+                "Employee", employee_name, [fieldname, marker], as_dict=True
+            )
+            if desired_user:
+                if current.get(fieldname) == desired_user:
+                    desired_roles.setdefault(desired_user, set()).add(_role)
+                    continue
+                if current.get(fieldname) and not current.get(marker):
+                    result["issues"].append(
+                        _issue("Employee", fieldname, code, row_name,
+                               "A manually assigned approver was preserved.")
+                    )
+                    continue
+                changed[fieldname] = desired_user
+                changed[marker] = 1
+                desired_roles.setdefault(desired_user, set()).add(_role)
+            elif complete_snapshot and current.get(marker):
+                changed[fieldname] = None
+                changed[marker] = 0
+        if changed:
+            if dry_run:
+                result["employee_approvers_updated"] += sum(
+                    1 for key in changed if key in approver_fields
+                )
+            else:
+                savepoint = f"rahkaran_employee_approver_{employee_index}"
+                frappe.db.savepoint(savepoint)
+                try:
+                    frappe.db.set_value("Employee", employee_name, changed, update_modified=True)
+                    result["employee_approvers_updated"] += sum(
+                        1 for key in changed if key in approver_fields
+                    )
+                except Exception as exc:
+                    frappe.db.rollback(save_point=savepoint)
+                    result["issues"].append(
+                        _issue("Employee", ", ".join(changed), code, row_name,
+                               "ERPNext rejected the Employee approver update.", str(exc))
+                    )
+
+    dept_meta = frappe.get_meta("Department")
+    managed_row_field = "custom_rahkaran_managed"
+    department_tables = {
+        "leave_approvers": "Leave Approver",
+        "expense_approvers": "Expense Approver",
+        "shift_request_approver": "Leave Approver",
+    }
+    departments_to_process = set(department_map.values())
+    for department_index, department in enumerate(
+        sorted(departments_to_process | set(managers_by_department))
+    ):
+        approvers = managers_by_department.get(department, set())
+        if not approvers and not complete_snapshot:
+            continue
+        if len(approvers) != 1:
+            if not approvers and complete_snapshot:
+                try:
+                    doc = frappe.get_doc("Department", department)
+                    changed = False
+                    for table in department_tables:
+                        if not dept_meta.has_field(table):
+                            continue
+                        rows = list(doc.get(table) or [])
+                        keep = [row for row in rows if not row.get(managed_row_field)]
+                        if len(keep) != len(rows):
+                            doc.set(table, keep)
+                            changed = True
+                    if changed:
+                        if not dry_run:
+                            doc.save(ignore_permissions=True)
+                        result["department_approvers_updated"] += 1
+                except Exception as exc:
+                    result["issues"].append(
+                        _issue(
+                            "Department",
+                            "approver",
+                            "",
+                            department,
+                            "Stale integration-managed approvers could not be removed.",
+                            str(exc),
+                        )
+                    )
+                continue
+            if len(approvers) > 1:
+                # Ambiguous source relations are not replaced, and existing
+                # integration-managed rows remain valid until a later snapshot
+                # resolves the unit manager.
+                for table, role in department_tables.items():
+                    if not dept_meta.has_field(table):
+                        continue
+                    for row in frappe.get_all(
+                        "Department Approver",
+                        filters={
+                            "parent": department,
+                            "parentfield": table,
+                            managed_row_field: 1,
+                        },
+                        fields=["approver"],
+                        limit_page_length=1000,
+                    ):
+                        if row.approver:
+                            desired_roles.setdefault(row.approver, set()).add(role)
+            result["issues"].append(
+                _issue(
+                    "Department",
+                    "approver",
+                    "",
+                    department,
+                    "Multiple direct managers apply to this Department; "
+                    "no default approver was selected.",
+                )
+            )
+            continue
+        approver = next(iter(approvers))
+        if not dept_meta.has_field(managed_row_field):
+            result["issues"].append(
+                _issue("Department", managed_row_field, "", department,
+                       "The Department Approver ownership field is not installed.")
+            )
+            continue
+        for table, role in department_tables.items():
+            if not dept_meta.has_field(table):
+                continue
+            try:
+                doc = frappe.get_doc("Department", department)
+                rows = list(doc.get(table) or [])
+                if any(row.approver == approver and not row.get(managed_row_field) for row in rows):
+                    rows = [row for row in rows if not row.get(managed_row_field)]
+                else:
+                    rows = [row for row in rows if not row.get(managed_row_field)]
+                    rows.insert(0, {"approver": approver, managed_row_field: 1})
+                before = [
+                    (row.approver, int(row.get(managed_row_field) or 0))
+                    for row in doc.get(table) or []
+                ]
+                after = [
+                    (row.get("approver"), int(row.get(managed_row_field) or 0))
+                    for row in rows
+                ]
+                if before != after:
+                    if dry_run:
+                        result["department_approvers_updated"] += 1
+                    else:
+                        savepoint = f"rahkaran_department_approver_{department_index}_{table}"
+                        frappe.db.savepoint(savepoint)
+                        try:
+                            doc.set(table, rows)
+                            doc.save(ignore_permissions=True)
+                        except Exception:
+                            frappe.db.rollback(
+                                save_point=savepoint
+                            )
+                            raise
+                        result["department_approvers_updated"] += 1
+                desired_roles.setdefault(approver, set()).add(role)
+            except Exception as exc:
+                result["issues"].append(
+                    _issue("Department", table, "", department,
+                           "ERPNext rejected the Department approver update.", str(exc))
+                )
+
+    role_marker = "custom_rahkaran_managed_approver_roles"
+    for user_name, roles in desired_roles.items():
+        outcome = _reconcile_approver_roles(user_name, roles, role_marker, dry_run=dry_run)
+        result["approver_roles_added"] += outcome["added"]
+        result["approver_roles_removed"] += outcome["removed"]
+        if outcome["error"]:
+            result["issues"].append(
+                _issue("User", "roles", "", user_name,
+                       "The standard approver roles could not be synchronized.", outcome["error"])
+            )
+    if not frappe.get_meta("User").has_field(role_marker):
+        if desired_roles:
+            result["issues"].append(
+                _issue("User", role_marker, "", "",
+                       "The approver role ownership field is not installed.")
+            )
+    elif complete_snapshot:
+        for user_name in frappe.get_all(
+            "User", filters={role_marker: ["is", "set"]}, pluck="name", limit_page_length=50000
+        ):
+            if user_name in desired_roles:
+                continue
+            outcome = _reconcile_approver_roles(
+                user_name, set(), role_marker, dry_run=dry_run
+            )
+            result["approver_roles_removed"] += outcome["removed"]
+    return result
+
+
+def _reconcile_approver_roles(user_name, desired_roles, marker, *, dry_run=False):
+    import json
+
+    result = {"added": 0, "removed": 0, "error": None}
+    if not frappe.get_meta("User").has_field(marker):
+        return result
+    try:
+        user = frappe.get_doc("User", user_name)
+        try:
+            managed = set(json.loads(user.get(marker) or "[]"))
+        except (TypeError, ValueError):
+            managed = set()
+        current = set(frappe.get_roles(user_name))
+        roles_to_manage = set()
+        for role in desired_roles:
+            if not frappe.db.exists("Role", role):
+                raise ValueError(_("The standard role {0} does not exist.").format(role))
+            if role in current:
+                if role in managed:
+                    roles_to_manage.add(role)
+                continue
+            if not dry_run:
+                user.add_roles(role)
+            managed.add(role)
+            roles_to_manage.add(role)
+            result["added"] += 1
+        for role in managed - roles_to_manage:
+            if role in set(frappe.get_roles(user_name)):
+                if not dry_run:
+                    user.remove_roles(role)
+                result["removed"] += 1
+            managed.remove(role)
+        if not dry_run:
+            user.db_set(marker, json.dumps(sorted(managed)), update_modified=False)
+    except Exception as exc:
+        result["error"] = str(exc)
     return result
 
 

@@ -641,7 +641,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         )
         self.assertFalse(frappe.db.exists("User", {"username": self.national_id}))
 
-    def test_employee_failure_disables_managed_user_and_removes_employee_role(self):
+    def test_employee_failure_preserves_existing_active_user_and_removes_employee_role(self):
         user = frappe.get_doc(
             {
                 "doctype": "User",
@@ -671,8 +671,58 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         with patch("frappe_rahkaran.sync.service._read_section", return_value=self.section):
             result, _, _ = _sync_employees(self.settings, self.section, organization, False)
         self.assertEqual(result["users_pending_employee"], 1)
-        self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 0)
+        self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 1)
         self.assertNotIn("Rahkaran Employee", frappe.get_roles(user.name))
+
+    def test_existing_employee_with_blank_demographics_accepts_mapped_hr_update(self):
+        section = json.loads(json.dumps(self.section))
+        section["columns"].extend(
+            [
+                {"name": "employmentTypeId", "label": "employmentTypeId"},
+                {"name": "employmentTypeTitle", "label": "employmentTypeTitle"},
+            ]
+        )
+        section["rows"][0].update(
+            {
+                "employmentTypeId": f"ET-{uuid4().hex}",
+                "employmentTypeTitle": f"نوع {uuid4().hex[:8]}",
+            }
+        )
+        self.settings.employee_field_mapping = json.dumps(
+            {
+                "employee_id": "id",
+                "employee_number": "employeeCode",
+                "national_id": "nationalId",
+                "full_name": "fullName",
+                "employee_status": "statusTitle",
+                "date_of_joining": "hireDate",
+                "employment_type_id": "employmentTypeId",
+                "employment_type": "employmentTypeTitle",
+            }
+        )
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+        with patch("frappe_rahkaran.sync.service._read_section", return_value=section):
+            first, _, _ = _sync_employees(self.settings, section, organization, False)
+        employee = frappe.db.get_value(
+            "Employee", {"custom_rahkaran_employee_id": self.external_id}, "name"
+        )
+        user = frappe.db.get_value("Employee", employee, "user_id")
+        self.assertTrue(employee)
+        self.assertTrue(user)
+        frappe.db.set_value("Employee", employee, {"gender": None, "date_of_birth": None})
+        section["rows"][0]["employmentTypeTitle"] += " Updated"
+        with patch("frappe_rahkaran.sync.service._read_section", return_value=section):
+            result, _, _ = _sync_employees(self.settings, section, organization, False)
+
+        self.assertGreaterEqual(result["employees_updated"], 1)
+        self.assertIsNone(frappe.db.get_value("Employee", employee, "gender"))
+        self.assertIsNone(frappe.db.get_value("Employee", employee, "date_of_birth"))
+        self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
 
     def test_employee_savepoint_keeps_later_employee_and_creates_safe_user(self):
         import frappe_rahkaran.sync.service as sync_service

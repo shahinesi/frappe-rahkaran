@@ -58,6 +58,9 @@ def ensure_office_profile_defaults():
         "session_ttl_minutes": 30,
         "schedule_type": "Daily",
         "daily_time": "00:00:00",
+        "cost_center_code_pattern": (
+            r"^(?P<code>[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)-(?P<name>.+)$"
+        ),
     }
     for fieldname, value in defaults.items():
         if not settings.get(fieldname):
