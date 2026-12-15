@@ -719,7 +719,11 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         with patch("frappe_rahkaran.sync.service._read_section", return_value=section):
             result, _, _ = _sync_employees(self.settings, section, organization, False)
 
-        self.assertGreaterEqual(result["employees_updated"], 1)
+        self.assertEqual(result["employment_types_updated"], 1)
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee, "employment_type"),
+            section["rows"][0]["employmentTypeTitle"],
+        )
         self.assertIsNone(frappe.db.get_value("Employee", employee, "gender"))
         self.assertIsNone(frappe.db.get_value("Employee", employee, "date_of_birth"))
         self.assertEqual(frappe.db.get_value("User", user, "enabled"), 1)
