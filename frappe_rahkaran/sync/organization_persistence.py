@@ -1559,7 +1559,9 @@ def sync_employee_organization(
                     field_values[fieldname] = None
                 continue
             value = next(iter(values))
-            if value is not None or (fieldname == "reports_to" and complete_snapshot):
+            if value is not None or (
+                complete_snapshot and fieldname in {"reports_to", "payroll_cost_center"}
+            ):
                 field_values[fieldname] = value
         if field_values:
             assignments[candidates[0][0].name] = (code, candidates[0][3], field_values)
