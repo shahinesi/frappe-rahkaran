@@ -1074,6 +1074,12 @@ def sync_employee_organization(
     occupants_by_post = {}
     for node in occupants:
         occupants_by_post.setdefault(node.get("ParentKey"), []).append(node)
+    direct_posts_by_unit = {}
+    for node in nodes.values():
+        if node.get("NodeType") == "پست":
+            parent = nodes.get(node.get("ParentKey"))
+            if parent and parent.get("NodeType") == "واحد":
+                direct_posts_by_unit.setdefault(parent["NodeKey"], []).append(node["NodeKey"])
     candidates_by_code = {}
     for node in occupants:
         code = node.get("EmployeeCode")
@@ -1228,6 +1234,7 @@ def sync_employee_organization(
             occupants_by_post,
             employees_by_code,
             employee.name,
+            direct_posts_by_unit=direct_posts_by_unit,
         )
         if manager_issue:
             result["employees_organization_skipped"] += 1
@@ -1371,11 +1378,27 @@ def sync_employee_organization(
     return result
 
 
-def _resolve_ancestor_manager(post, nodes, occupants_by_post, employees_by_code, employee_name):
-    """Resolve only the nearest uniquely staffed ancestor post on the source path."""
+def _resolve_ancestor_manager(
+    post,
+    nodes,
+    occupants_by_post,
+    employees_by_code,
+    employee_name,
+    *,
+    direct_posts_by_unit=None,
+):
+    """Resolve the nearest uniquely occupied structural supervisor.
+
+    First use occupied ancestor Posts on the exact source path. If that path
+    crosses a Unit, its sole direct Post is also a valid unit-level supervisor
+    candidate, even when the employee's Post is in another branch of that Unit.
+    Units with multiple direct Posts or multiple occupants are deliberately
+    ambiguous; titles, grades, and row order never break a tie.
+    """
     if not post:
         return None, None
 
+    direct_posts_by_unit = direct_posts_by_unit or {}
     current_key = post.get("ParentKey")
     visited = {post.get("NodeKey")}
     while current_key:
@@ -1386,28 +1409,43 @@ def _resolve_ancestor_manager(post, nodes, occupants_by_post, employees_by_code,
         if not ancestor:
             return None, "The source path for reports_to has a missing parent node."
 
+        candidate_posts = []
         if ancestor.get("NodeType") == "پست":
-            manager_occupants = occupants_by_post.get(current_key, [])
-            if manager_occupants:
-                if len(manager_occupants) != 1:
-                    return None, (
-                        "The nearest occupied parent Post has multiple occupants; "
-                        "manager is ambiguous."
-                    )
-                manager_code = manager_occupants[0].get("EmployeeCode")
-                if not isinstance(manager_code, str) or not manager_code.strip():
-                    return None, (
-                        "The nearest occupied parent Post has an occupant without a "
-                        "textual EmployeeCode."
-                    )
-                manager_matches = employees_by_code.get(manager_code.strip(), [])
-                if len(manager_matches) != 1:
-                    return None, (
-                        "The nearest occupied parent Post does not resolve to one Employee."
-                    )
-                if manager_matches[0].name == employee_name:
-                    return None, "The nearest occupied parent resolves to the same Employee."
-                return manager_matches[0].name, None
+            candidate_posts = [current_key]
+        elif ancestor.get("NodeType") == "واحد":
+            unit_posts = direct_posts_by_unit.get(current_key, [])
+            if len(unit_posts) > 1:
+                return None, (
+                    "The nearest ancestor Unit has multiple direct Posts; "
+                    "its manager cannot be resolved from the source hierarchy."
+                )
+            candidate_posts = [key for key in unit_posts if key not in visited]
+
+        for candidate_post in candidate_posts:
+            manager_occupants = occupants_by_post.get(candidate_post, [])
+            if not manager_occupants:
+                continue
+            if len(manager_occupants) != 1:
+                return None, (
+                    "The nearest supervisor Post has multiple occupants; "
+                    "manager is ambiguous."
+                )
+            manager_code = manager_occupants[0].get("EmployeeCode")
+            if not isinstance(manager_code, str) or not manager_code.strip():
+                return None, (
+                    "The nearest supervisor Post has an occupant without a "
+                    "textual EmployeeCode."
+                )
+            manager_matches = employees_by_code.get(manager_code.strip(), [])
+            if len(manager_matches) != 1:
+                return None, (
+                    "The nearest supervisor Post does not resolve to one Employee."
+                )
+            if manager_matches[0].name == employee_name:
+                # The employee may hold the unit's own direct Post. That is not
+                # a self-report; continue to the next valid ancestor instead.
+                continue
+            return manager_matches[0].name, None
 
         current_key = ancestor.get("ParentKey")
 

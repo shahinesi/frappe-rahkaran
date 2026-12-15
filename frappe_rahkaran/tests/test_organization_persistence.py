@@ -193,6 +193,241 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertIsNone(manager)
         self.assertIn("multiple occupants", issue)
 
+    def test_unit_manager_resolves_from_a_different_branch_of_parent_unit(self):
+        nodes = {
+            "unit-parent": {
+                "NodeKey": "unit-parent",
+                "ParentKey": None,
+                "NodeType": "واحد",
+            },
+            "unit-child": {
+                "NodeKey": "unit-child",
+                "ParentKey": "unit-parent",
+                "NodeType": "واحد",
+            },
+            "post-unit-owner": {
+                "NodeKey": "post-unit-owner",
+                "ParentKey": "unit-parent",
+                "NodeType": "پست",
+                # Intentionally misleading: resolution must not inspect titles.
+                "PostTitle": "کارشناس",
+            },
+            "post-employee": {
+                "NodeKey": "post-employee",
+                "ParentKey": "unit-child",
+                "NodeType": "پست",
+                "PostTitle": "مدیر ارشد",
+            },
+        }
+        occupants = {
+            "post-unit-owner": [{"EmployeeCode": "MGR-1"}],
+        }
+        employees = {
+            "MGR-1": [SimpleNamespace(name="Employee Manager")],
+        }
+        direct_posts = {"unit-parent": ["post-unit-owner"], "unit-child": ["post-employee"]}
+
+        manager, issue = _resolve_ancestor_manager(
+            nodes["post-employee"],
+            nodes,
+            occupants,
+            employees,
+            "Employee Report",
+            direct_posts_by_unit=direct_posts,
+        )
+
+        self.assertEqual(manager, "Employee Manager")
+        self.assertIsNone(issue)
+
+    def test_unit_manager_resolution_rejects_multiple_direct_posts(self):
+        nodes = {
+            "unit-parent": {
+                "NodeKey": "unit-parent",
+                "ParentKey": None,
+                "NodeType": "واحد",
+            },
+            "unit-child": {
+                "NodeKey": "unit-child",
+                "ParentKey": "unit-parent",
+                "NodeType": "واحد",
+            },
+            "post-owner-candidate": {
+                "NodeKey": "post-owner-candidate",
+                "ParentKey": "unit-parent",
+                "NodeType": "پست",
+            },
+            "post-other-candidate": {
+                "NodeKey": "post-other-candidate",
+                "ParentKey": "unit-parent",
+                "NodeType": "پست",
+            },
+            "post-employee": {
+                "NodeKey": "post-employee",
+                "ParentKey": "unit-child",
+                "NodeType": "پست",
+            },
+        }
+
+        manager, issue = _resolve_ancestor_manager(
+            nodes["post-employee"],
+            nodes,
+            {"post-owner-candidate": [{"EmployeeCode": "MGR-1"}]},
+            {"MGR-1": [SimpleNamespace(name="Employee Manager")]},
+            "Employee Report",
+            direct_posts_by_unit={
+                "unit-parent": ["post-owner-candidate", "post-other-candidate"],
+                "unit-child": ["post-employee"],
+            },
+        )
+
+        self.assertIsNone(manager)
+        self.assertIn("multiple direct Posts", issue)
+
+    def test_vacant_unit_post_falls_back_to_nearest_occupied_ancestor_unit(self):
+        nodes = {
+            "unit-top": {
+                "NodeKey": "unit-top",
+                "ParentKey": None,
+                "NodeType": "واحد",
+            },
+            "unit-middle": {
+                "NodeKey": "unit-middle",
+                "ParentKey": "unit-top",
+                "NodeType": "واحد",
+            },
+            "unit-leaf": {
+                "NodeKey": "unit-leaf",
+                "ParentKey": "unit-middle",
+                "NodeType": "واحد",
+            },
+            "post-top": {
+                "NodeKey": "post-top",
+                "ParentKey": "unit-top",
+                "NodeType": "پست",
+            },
+            "post-vacant": {
+                "NodeKey": "post-vacant",
+                "ParentKey": "unit-middle",
+                "NodeType": "پست",
+            },
+            "post-employee": {
+                "NodeKey": "post-employee",
+                "ParentKey": "unit-leaf",
+                "NodeType": "پست",
+            },
+        }
+
+        manager, issue = _resolve_ancestor_manager(
+            nodes["post-employee"],
+            nodes,
+            {"post-top": [{"EmployeeCode": "MGR-1"}]},
+            {"MGR-1": [SimpleNamespace(name="Employee Manager")]},
+            "Employee Report",
+            direct_posts_by_unit={
+                "unit-top": ["post-top"],
+                "unit-middle": ["post-vacant"],
+                "unit-leaf": ["post-employee"],
+            },
+        )
+
+        self.assertEqual(manager, "Employee Manager")
+        self.assertIsNone(issue)
+
+    def test_reports_to_follows_unit_supervisors_across_branches_and_multiple_levels(self):
+        def make_employee(code, name):
+            return frappe.get_doc(
+                {
+                    "doctype": "Employee",
+                    "first_name": name,
+                    "employee_number": code,
+                    "company": self.company,
+                    "gender": self.gender,
+                    "date_of_birth": "1990-01-01",
+                    "date_of_joining": "2020-01-01",
+                    "status": "Active",
+                }
+            ).insert(ignore_permissions=True)
+
+        manager = make_employee(f"ORG-M1-{self.token}", "Manager One")
+        middle_manager = make_employee(f"ORG-M2-{self.token}", "Manager Two")
+        employee = make_employee(f"ORG-E-{self.token}", "Employee")
+        graph = build_organization_graph(
+            [
+                {"NodeKey": "unit-top", "ParentKey": "", "NodeType": "واحد"},
+                {
+                    "NodeKey": "post-top-manager",
+                    "ParentKey": "unit-top",
+                    "NodeType": "پست",
+                    "PostTitle": "کارشناس",
+                },
+                {
+                    "NodeKey": "occupant-top-manager",
+                    "ParentKey": "post-top-manager",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": manager.employee_number,
+                },
+                {
+                    "NodeKey": "unit-middle",
+                    "ParentKey": "unit-top",
+                    "NodeType": "واحد",
+                },
+                {
+                    "NodeKey": "post-middle-manager",
+                    "ParentKey": "unit-middle",
+                    "NodeType": "پست",
+                    "PostTitle": "کارمند",
+                },
+                {
+                    "NodeKey": "occupant-middle-manager",
+                    "ParentKey": "post-middle-manager",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": middle_manager.employee_number,
+                },
+                {
+                    "NodeKey": "unit-leaf",
+                    "ParentKey": "unit-middle",
+                    "NodeType": "واحد",
+                },
+                {
+                    "NodeKey": "post-employee",
+                    "ParentKey": "unit-leaf",
+                    "NodeType": "پست",
+                    "PostTitle": "مدیر ارشد",
+                },
+                {
+                    "NodeKey": "occupant-employee",
+                    "ParentKey": "post-employee",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee.employee_number,
+                },
+            ]
+        )
+
+        applied = sync_employee_organization(
+            graph,
+            self.company,
+            {},
+            {},
+            complete_snapshot=True,
+        )
+
+        self.assertEqual(applied["reports_to_updated"], 2)
+        self.assertEqual(
+            frappe.db.get_value("Employee", middle_manager.name, "reports_to"), manager.name
+        )
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee.name, "reports_to"), middle_manager.name
+        )
+
+        repeated = sync_employee_organization(
+            graph,
+            self.company,
+            {},
+            {},
+            complete_snapshot=True,
+        )
+        self.assertEqual(repeated["reports_to_updated"], 0)
+
     def test_missing_parent_reference_is_preserved_as_unlinked_root(self):
         graph = build_organization_graph(
             [
