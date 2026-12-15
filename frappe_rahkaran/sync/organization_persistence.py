@@ -1626,6 +1626,7 @@ def sync_employee_organization(
             elif expected_center:
                 values["custom_rahkaran_managed_payroll_cost_center"] = 1
             elif complete_snapshot and managed_center:
+                values["payroll_cost_center"] = None
                 values["custom_rahkaran_managed_payroll_cost_center"] = 0
         changed = {field: value for field, value in values.items() if current.get(field) != value}
         if not changed:
