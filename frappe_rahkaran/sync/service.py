@@ -311,7 +311,7 @@ def _record_user_issue(details, values, user_result, reason_detail=None):
     return _(reason)
 
 
-def _upsert_pending_employee_user(values, settings, dry_run, counts):
+def _upsert_pending_employee_user(values, settings, dry_run, counts, *, force_inactive=False):
     """Keep a resolvable User identity without enabling or granting Employee access."""
     national_id = values.get("national_id")
     if national_id in (None, ""):
@@ -329,7 +329,11 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts):
     existing_user = _find_one("User", {"username": national_id}, "User")
     pending_status = (
         "Active"
-        if existing_user and frappe.db.get_value("User", existing_user, "enabled")
+        if (
+            existing_user
+            and frappe.db.get_value("User", existing_user, "enabled")
+            and not force_inactive
+        )
         else "Inactive"
     )
     try:
@@ -1495,7 +1499,13 @@ def _sync_employees(settings, section, organization, dry_run):
                     result="Partial",
                     action="Review the Employee and User records, then rerun synchronization.",
                 )
-                _upsert_pending_employee_user(values, settings, False, counts)
+                _upsert_pending_employee_user(
+                    values,
+                    settings,
+                    False,
+                    counts,
+                    force_inactive=user_result in {"created", "created_pending_password_setup"},
+                )
         # Employee hooks may update the linked User (for example, to assign
         # the employee role). Reassert the pending state after that linkage.
         if user_name and user_result == "pending_activation":

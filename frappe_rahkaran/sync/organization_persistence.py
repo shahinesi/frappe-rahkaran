@@ -5,6 +5,7 @@ import re
 
 import frappe
 from frappe import _
+from frappe.model.rename_doc import rename_doc as _rename_doc
 from frappe.utils import now_datetime
 
 from frappe_rahkaran.sync.organization import stale_employee_link_nodes
@@ -785,7 +786,7 @@ def _sync_job_groups_and_employee_grades(graph, *, dry_run=False):
                                     raise ValueError(
                                         _("The target Employee Grade name already exists.")
                                     )
-                                new_name = frappe.rename_doc(
+                                new_name = _rename_doc(
                                     "Employee Grade",
                                     doc.name,
                                     title,
@@ -1208,7 +1209,7 @@ def sync_employment_types(
                                 raise ValueError(
                                     _("The target Employment Type name already exists.")
                                 )
-                            new_name = frappe.rename_doc(
+                            new_name = _rename_doc(
                                 "Employment Type",
                                 doc.name,
                                 first_title,
