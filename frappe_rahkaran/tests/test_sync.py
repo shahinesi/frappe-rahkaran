@@ -8,6 +8,7 @@ from frappe.tests.utils import FrappeTestCase
 from frappe_rahkaran.sync.service import (
     USER_DISABLED_BY_SYNC_FIELD,
     _deactivate_missing,
+    _employee_values,
     _organization_snapshot_is_complete,
     _sync_employees,
     _sync_organization,
@@ -137,6 +138,38 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             patch("frappe_rahkaran.sync.service._deactivate_missing", return_value=0),
         ):
             return run_sync(dry_run=dry_run)
+
+    def test_organization_job_title_is_authoritative_over_employee_report_title(self):
+        values = {
+            "employee_number": "E-123",
+            "full_name": "Test Employee",
+            "designation_name": "Stale Employee Report Title",
+        }
+        organization = {
+            "designation_employee_codes": {"E-123"},
+            "employee_designations_by_code": {"E-123": "Verified Organization Designation"},
+        }
+        with patch("frappe_rahkaran.sync.service.frappe.get_all", return_value=["Stale"]):
+            result = _employee_values(
+                values, self.settings, "Active", organization=organization
+            )
+        self.assertEqual(result["designation"], "Verified Organization Designation")
+
+    def test_ambiguous_organization_job_title_does_not_fall_back_to_employee_report(self):
+        values = {
+            "employee_number": "E-123",
+            "full_name": "Test Employee",
+            "designation_name": "Unverified Employee Report Title",
+        }
+        organization = {
+            "designation_employee_codes": {"E-123"},
+            "employee_designations_by_code": {},
+        }
+        with patch("frappe_rahkaran.sync.service.frappe.get_all", return_value=["Unverified"]):
+            result = _employee_values(
+                values, self.settings, "Active", organization=organization
+            )
+        self.assertNotIn("designation", result)
 
     def test_run_sync_logs_dry_run_and_separate_employee_user_counts(self):
         result = self._run_sync_with_employee_counts(dry_run=True)

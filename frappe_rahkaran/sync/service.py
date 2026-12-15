@@ -752,6 +752,21 @@ def _employee_values(values, settings, status, dry_run=False, organization=None)
                 frappe.throw(_("Mapped {0} name is missing or ambiguous.").format(doctype))
             data[fieldname] = names[0]
 
+    # When the organization report contains this EmployeeCode, its verified
+    # JobTitle is authoritative for Designation. Otherwise ActiveEmployees.jobTitle
+    # and OrganizationalPostJobs.JobTitle can alternate on every run for the few
+    # records where the reports differ. Ambiguous or blank organization titles are
+    # deliberately omitted and reported by the organization assignment phase.
+    employee_code = values.get("employee_number")
+    organization_codes = (organization or {}).get("designation_employee_codes", set())
+    if employee_code in organization_codes:
+        data.pop("designation", None)
+        organization_designations = (organization or {}).get(
+            "employee_designations_by_code", {}
+        )
+        if organization_designations.get(employee_code):
+            data["designation"] = organization_designations[employee_code]
+
     employment_type = values.get("employment_type")
     if employment_type and not frappe.db.exists("Employment Type", employment_type):
         planned = (organization or {}).get("employment_type_names", set())
@@ -1753,6 +1768,8 @@ def _sync_organization(settings, dry_run):
             "standard_employee_group_map": {},
             "standard_branch_map": {},
             "standard_cost_center_map": {},
+            "designation_employee_codes": set(),
+            "employee_designations_by_code": {},
             "item_errors": [],
             "organization_conflicts": 0,
             "organization_snapshot_complete": False,
@@ -1808,6 +1825,29 @@ def _sync_organization(settings, dry_run):
         ),
         cost_center_code_pattern=_setting(settings, "cost_center_code_pattern"),
     )
+    designation_titles_by_code = {}
+    designation_codes_without_unique_title = set()
+    for node in graph["nodes"].values():
+        if node.get("NodeType") != "متصدی":
+            continue
+        employee_code = node.get("EmployeeCode")
+        if not isinstance(employee_code, str) or not employee_code.strip():
+            continue
+        employee_code = employee_code.strip()
+        title = node.get("JobTitle")
+        title = title.strip() if isinstance(title, str) else ""
+        if not title:
+            designation_codes_without_unique_title.add(employee_code)
+            continue
+        designation_titles_by_code.setdefault(employee_code, set()).add(title)
+    employee_designations_by_code = {}
+    for employee_code, titles in designation_titles_by_code.items():
+        if employee_code in designation_codes_without_unique_title or len(titles) != 1:
+            continue
+        title = next(iter(titles))
+        designation = standard["designation_map"].get(title)
+        if designation:
+            employee_designations_by_code[employee_code] = designation
     item_errors = []
     for parent_key in graph["missing_parents"]:
         _record_employee_issue(
@@ -1879,6 +1919,9 @@ def _sync_organization(settings, dry_run):
         "standard_employee_group_map": standard["employee_group_map"],
         "standard_branch_map": standard["branch_map"],
         "standard_cost_center_map": standard["cost_center_map"],
+        "designation_employee_codes": set(designation_titles_by_code)
+        | designation_codes_without_unique_title,
+        "employee_designations_by_code": employee_designations_by_code,
         "item_errors": item_errors,
         "organization_conflicts": len(ambiguous),
         "organization_snapshot_complete": snapshot_complete,
