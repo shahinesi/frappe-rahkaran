@@ -257,7 +257,7 @@ class TestOrganizationPersistence(FrappeTestCase):
 
         self.assertEqual(manager, "Employee Manager")
         self.assertIsNone(issue)
-        self.assertTrue(interim)
+        self.assertFalse(interim)
 
     def test_unit_manager_resolution_continues_above_multiple_direct_posts(self):
         nodes = {
@@ -354,7 +354,7 @@ class TestOrganizationPersistence(FrappeTestCase):
 
         self.assertEqual(manager, "Employee Manager")
         self.assertIsNone(issue)
-        self.assertTrue(interim)
+        self.assertFalse(interim)
 
     def test_reports_to_follows_unit_supervisors_across_branches_and_multiple_levels(self):
         def make_employee(code, name):

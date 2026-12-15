@@ -2218,7 +2218,7 @@ def _resolve_ancestor_manager(
                 # The employee may hold the unit's own direct Post. That is not
                 # a self-report; continue to the next valid ancestor instead.
                 continue
-            return manager_matches[0].name, None, candidate_post != post.get("ParentKey")
+            return manager_matches[0].name, None, bool(unresolved)
 
         current_key = ancestor.get("ParentKey")
 
