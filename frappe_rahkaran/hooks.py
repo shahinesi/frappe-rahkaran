@@ -21,6 +21,7 @@ fixtures = [
                     "Department-custom_rahkaran_department_id",
                     "Designation-custom_rahkaran_designation_id",
                     "Employee-custom_rahkaran_employee_id",
+                    "Employee-custom_rahkaran_interim_manager",
                     "Employee-custom_rahkaran_mobile_managed",
                     "Employee-custom_rahkaran_gender_managed",
                     "Employee-custom_rahkaran_birth_date_managed",
