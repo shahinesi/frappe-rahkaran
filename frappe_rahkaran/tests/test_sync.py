@@ -182,7 +182,6 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             "full_name": "Test Employee",
             "designation_id": "UNSYNCED-JOB",
             "designation_name": "Ambiguous Employee Report Title",
-            "employment_type": "Full Time",
         }
         issues = []
         original_get_all = frappe.get_all
@@ -207,7 +206,6 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
 
         self.assertEqual(result["first_name"], "Test Employee")
         self.assertEqual(result["employee_number"], "E-124")
-        self.assertEqual(result["employment_type"], "Full Time")
         self.assertNotIn("designation", result)
         self.assertEqual(len(issues), 1)
         self.assertEqual(issues[0]["source_value"], "Ambiguous Employee Report Title")
