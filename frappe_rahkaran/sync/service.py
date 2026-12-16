@@ -2179,6 +2179,7 @@ def _sync_organization(settings, dry_run):
         "organization_nodes_unchanged": persistence["unchanged"],
         "organization_nodes_missing_parent": persistence["missing_parent_nodes"],
         "organization_employee_stale_links_cleared": persistence["stale_employee_links_cleared"],
+        "organization_nodes_deactivated": persistence["source_nodes_deactivated"],
         "warnings": [
             _("Organization node has a missing parent link.")
             for _parent in graph["missing_parents"]

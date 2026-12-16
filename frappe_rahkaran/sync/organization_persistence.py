@@ -30,10 +30,12 @@ def persist_organization_graph(graph, dry_run=False, *, complete_snapshot=False)
         "unchanged": 0,
         "missing_parent_nodes": 0,
         "stale_employee_links_cleared": 0,
+        "source_nodes_deactivated": 0,
     }
     ordered_keys = _source_hierarchy_order(nodes)
     source_order = {key: index for index, key in enumerate(ordered_keys, start=1)}
     stale_names = _stale_link_names(nodes, complete_snapshot=complete_snapshot)
+    stale_source_names = _stale_source_names(nodes, complete_snapshot=complete_snapshot)
     if dry_run:
         for key in ordered_keys:
             result["updated" if frappe.db.exists(DOCTYPE, key) else "created"] += 1
@@ -41,10 +43,21 @@ def persist_organization_graph(graph, dry_run=False, *, complete_snapshot=False)
             1 for node in nodes.values() if node.get("ParentKey") and node["ParentKey"] not in nodes
         )
         result["stale_employee_links_cleared"] = len(stale_names)
+        result["source_nodes_deactivated"] = len(stale_source_names)
         return result
 
     frappe.db.savepoint("rahkaran_organization_snapshot")
     try:
+        # Mark source-absent nodes inactive before computing is_group so stale
+        # children cannot leave an empty branch expandable after a full snapshot.
+        for node_name in stale_source_names:
+            frappe.db.set_value(
+                DOCTYPE,
+                node_name,
+                {"source_present": 0, "employee": None},
+                update_modified=False,
+            )
+
         for key in ordered_keys:
             node = nodes[key]
             parent_key = node.get("ParentKey")
@@ -81,9 +94,14 @@ def persist_organization_graph(graph, dry_run=False, *, complete_snapshot=False)
                 # Frappe's nested-set coordinates. Both tree and employee chart views
                 # can then render source siblings consistently after every sync.
                 "source_order": source_order[key],
+                "source_present": 1,
                 "is_group": int(
                     bool(graph["children"].get(key))
-                    or bool(frappe.db.exists(DOCTYPE, {"parent_node": key}))
+                    or bool(
+                        frappe.db.exists(
+                            DOCTYPE, {"parent_node": key, "source_present": 1}
+                        )
+                    )
                 ),
                 "source_data": payload,
             }
@@ -106,9 +124,8 @@ def persist_organization_graph(graph, dry_run=False, *, complete_snapshot=False)
         result["missing_parent_nodes"] = sum(
             1 for node in nodes.values() if node.get("ParentKey") and node["ParentKey"] not in nodes
         )
-        for node_name in stale_names:
-            frappe.db.set_value(DOCTYPE, node_name, "employee", None, update_modified=False)
         result["stale_employee_links_cleared"] = len(stale_names)
+        result["source_nodes_deactivated"] = len(stale_source_names)
         return result
     except Exception:
         frappe.db.rollback(save_point="rahkaran_organization_snapshot")
@@ -120,7 +137,7 @@ def _stale_link_names(nodes, *, complete_snapshot):
         return []
     existing = frappe.get_all(
         DOCTYPE,
-        filters={"employee": ["is", "set"]},
+        filters={"employee": ["is", "set"], "source_present": 1},
         fields=["name", "employee"],
         limit_page_length=50000,
     )
@@ -129,6 +146,20 @@ def _stale_link_names(nodes, *, complete_snapshot):
         nodes.keys(),
         complete_snapshot=True,
     )
+
+
+def _stale_source_names(nodes, *, complete_snapshot):
+    """Hide absent source nodes only after a complete snapshot has been attested."""
+    if complete_snapshot is not True or not nodes:
+        return []
+    existing = frappe.get_all(
+        DOCTYPE,
+        filters={"source_present": 1},
+        fields=["name", "node_key"],
+        limit_page_length=50000,
+    )
+    current_keys = set(nodes)
+    return sorted(row.name for row in existing if row.node_key not in current_keys)
 
 
 def link_organization_employees(graph, dry_run=False):
@@ -1570,7 +1601,13 @@ def sync_employee_organization(
                 continue
             value = next(iter(values))
             if value is not None or (
-                complete_snapshot and fieldname in {"reports_to", "payroll_cost_center"}
+                complete_snapshot
+                and fieldname
+                in {
+                    "reports_to",
+                    "custom_rahkaran_interim_manager",
+                    "payroll_cost_center",
+                }
             ):
                 field_values[fieldname] = value
         if field_values:
@@ -2161,13 +2198,10 @@ def _resolve_ancestor_manager(
 ):
     """Resolve the nearest uniquely occupied structural supervisor.
 
-    First use occupied ancestor Posts on the exact source path. If that path
-    crosses a Unit, its sole direct Post is also a valid unit-level supervisor
-    candidate, even when the employee's Post is in another branch of that Unit.
-    Ambiguous or vacant candidates are skipped while walking the source path.
-    A unique manager above them is returned as an interim escalation, and the
-    relationship is marked interim whenever an explicit supervisory post was
-    bypassed. Titles, grades, and row order never break a tie.
+    Exact ancestor Posts can supply an explicitly marked escalation when a
+    closer Post is unresolved. A root-level manager discovered only through a
+    Unit sibling fallback is not assigned past an unresolved lower-level
+    position. Titles, grades, and row order never break a tie.
     """
     if not post:
         return None, None, False
@@ -2185,49 +2219,80 @@ def _resolve_ancestor_manager(
             return None, "The source path for reports_to has a missing parent node.", False
 
         candidate_posts = []
+        unit_level_candidate = False
         if ancestor.get("NodeType") == "پست":
             candidate_posts = [current_key]
         elif ancestor.get("NodeType") == "واحد":
+            # The root Unit is a container for sibling top-level Units and the
+            # organization-head Post. Its sole Post is not a reporting link for
+            # every employee in every sibling branch. Only resolve a unit-level
+            # manager below the root, where the parent chain establishes that
+            # the unit itself is in that manager's scope.
+            if not ancestor.get("ParentKey"):
+                issue = unresolved[0] if unresolved else _(
+                    "No unique manager is established on this Employee's source path "
+                    "before the organization root."
+                )
+                return None, issue, False
             unit_posts = direct_posts_by_unit.get(current_key, [])
             if len(unit_posts) > 1:
                 unresolved.append(
-                    "The nearest ancestor Unit has multiple direct Posts; "
-                    "its manager cannot be resolved from the source hierarchy."
+                    _(
+                        "The nearest ancestor Unit has multiple direct Posts; "
+                        "its manager cannot be resolved from the source hierarchy."
+                    )
                 )
             else:
                 candidate_posts = [key for key in unit_posts if key not in visited]
+                unit_level_candidate = bool(candidate_posts)
 
         for candidate_post in candidate_posts:
             manager_occupants = occupants_by_post.get(candidate_post, [])
             if not manager_occupants:
                 unresolved.append(
-                    "The nearest supervisor Post is vacant; the source path "
-                    "continues to a higher occupied manager."
+                    _(
+                        "The nearest supervisor Post is vacant; the source path "
+                        "does not establish an occupied direct manager."
+                    )
                 )
                 continue
             if len(manager_occupants) != 1:
                 unresolved.append(
-                    "The nearest supervisor Post has multiple occupants; "
-                    "manager is ambiguous."
+                    _(
+                        "The nearest supervisor Post has multiple occupants; "
+                        "manager is ambiguous."
+                    )
                 )
                 continue
             manager_code = manager_occupants[0].get("EmployeeCode")
             if not isinstance(manager_code, str) or not manager_code.strip():
                 unresolved.append(
-                    "The nearest supervisor Post has an occupant without a "
-                    "textual EmployeeCode."
+                    _(
+                        "The nearest supervisor Post has an occupant without a "
+                        "textual EmployeeCode."
+                    )
                 )
                 continue
             manager_matches = employees_by_code.get(manager_code.strip(), [])
             if len(manager_matches) != 1:
                 unresolved.append(
-                    "The nearest supervisor Post does not resolve to one Employee."
+                    _("The nearest supervisor Post does not resolve to one Employee.")
                 )
                 continue
             if manager_matches[0].name == employee_name:
                 # The employee may hold the unit's own direct Post. That is not
                 # a self-report; continue to the next valid ancestor instead.
                 continue
+            if (
+                unit_level_candidate
+                and unresolved
+                and not getattr(manager_matches[0], "reports_to", None)
+            ):
+                # Do not turn a vacant/ambiguous lower position into a direct
+                # report to the organization-head Post merely because it is the
+                # sole Post beneath an upper Unit. Such a link has no direct
+                # manager evidence and produces a misleading flat HRMS chart.
+                return None, unresolved[0], False
             return manager_matches[0].name, None, bool(unresolved)
 
         current_key = ancestor.get("ParentKey")

@@ -74,20 +74,27 @@ def test_rahkaran_workspace_is_shippable_and_restricted():
     assert link_cards == links | {"Rahkaran Organization Node"}
 
 
-def test_hrms_uses_vertical_layout_and_stable_source_order():
+def test_hrms_layout_preference_is_not_overridden_and_tree_uses_source_order():
     app_path = Path(__file__).parents[1]
     hooks = (app_path / "hooks.py").read_text(encoding="utf-8")
-    asset = (app_path / "public" / "js" / "organizational_chart_defaults.js").read_text(
+    asset = (app_path / "public" / "js" / "rahkaran_organization_tree.js").read_text(
         encoding="utf-8"
     )
 
-    assert "organizational_chart_defaults.js" in hooks
-    assert '"hrms:organizational_chart:layout"' in asset
-    assert '"frappe_rahkaran:organizational_chart:layout_default"' in asset
-    assert 'getItem(defaultVersionKey) !== "columns-v1"' in asset
-    assert 'setItem(key, "columns")' in asset
+    assert "rahkaran_organization_tree.js" in hooks
+    assert "localStorage" not in asset
+    assert "organizational_chart_defaults.js" not in hooks
     assert 'get_tree_nodes: "frappe_rahkaran.api.get_organization_tree_nodes"' in asset
 
     assert "override_whitelisted_methods" in hooks
     assert "frappe_rahkaran.api.get_organizational_chart_children" in hooks
     assert "frappe_rahkaran.api.get_all_organizational_chart_nodes" in hooks
+
+
+def test_source_order_migration_only_fills_unset_rows():
+    app_path = Path(__file__).parents[1]
+    install = (app_path / "install.py").read_text(encoding="utf-8")
+
+    assert "def backfill_organization_source_order()" in install
+    assert "SET source_order = lft" in install
+    assert "(source_order IS NULL OR source_order = 0)" in install

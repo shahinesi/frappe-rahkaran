@@ -291,7 +291,10 @@ def get_organization_tree_nodes(doctype, parent="", **kwargs):
 	if not frappe.db.has_column(ORGANIZATION_NODE_DOCTYPE, "source_order"):
 		frappe.throw(_("Run the app migration before opening the Rahkaran organization tree."))
 
-	filters = {"parent_node": parent} if parent else {"parent_node": ["is", "not set"]}
+	filters = {}
+	if frappe.db.has_column(ORGANIZATION_NODE_DOCTYPE, "source_present"):
+		filters["source_present"] = 1
+	filters["parent_node"] = parent if parent else ["is", "not set"]
 	return frappe.get_all(
 		ORGANIZATION_NODE_DOCTYPE,
 		filters=filters,
@@ -334,7 +337,14 @@ def _sort_hrms_chart_nodes(nodes):
 
 	organization_nodes = frappe.get_all(
 		ORGANIZATION_NODE_DOCTYPE,
-		filters={"employee": ["in", employee_names]},
+		filters={
+			"employee": ["in", employee_names],
+			**(
+				{"source_present": 1}
+				if frappe.db.has_column(ORGANIZATION_NODE_DOCTYPE, "source_present")
+				else {}
+			),
+		},
 		fields=["employee", "source_order", "lft"],
 		order_by="source_order asc, lft asc, name asc",
 		limit_page_length=0,

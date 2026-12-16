@@ -138,6 +138,7 @@ def after_install():
 
 def after_migrate():
     """Keep app metadata and singleton settings initialized after migrations."""
+    backfill_organization_source_order()
     if frappe.db.exists("DocType", "Issue"):
         ensure_employee_issue_role()
         sync_existing_employee_issue_roles()
@@ -145,3 +146,25 @@ def after_migrate():
         ensure_settings_singleton()
         ensure_office_profile_defaults()
         reconcile_schedule(frappe.get_single("Rahkaran Settings"))
+
+
+def backfill_organization_source_order():
+    """Preserve the existing Frappe Tree order when introducing source ordering.
+
+    Existing nodes have no original report row index. Their nested-set preorder
+    is the durable order from the previously synchronized tree, so use it only
+    for rows that have not yet received an explicit source order from a later
+    Rahkaran synchronization.
+    """
+    doctype = "Rahkaran Organization Node"
+    if not frappe.db.exists("DocType", doctype) or not frappe.db.has_column(
+        doctype, "source_order"
+    ):
+        return
+
+    frappe.db.sql(
+        """UPDATE `tabRahkaran Organization Node`
+           SET source_order = lft
+           WHERE (source_order IS NULL OR source_order = 0)
+             AND lft IS NOT NULL AND lft > 0"""
+    )

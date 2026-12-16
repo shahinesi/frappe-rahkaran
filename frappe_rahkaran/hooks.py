@@ -7,9 +7,9 @@ app_license = "MIT"
 
 required_apps = ["erpnext", "hrms"]
 
-# HRMS ships a standard vertical team layout for its organizational chart. Keep
-# that layout selected without modifying the upstream HRMS page.
-app_include_js = ["/assets/frappe_rahkaran/js/organizational_chart_defaults.js"]
+# Register the existing Rahkaran Tree View ordering without changing HRMS's
+# saved Tree/Columns preference.
+app_include_js = ["/assets/frappe_rahkaran/js/rahkaran_organization_tree.js"]
 
 override_whitelisted_methods = {
     "hrms.hr.page.organizational_chart.organizational_chart.get_children": (

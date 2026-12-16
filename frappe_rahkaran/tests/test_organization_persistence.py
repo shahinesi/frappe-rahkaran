@@ -302,7 +302,7 @@ class TestOrganizationPersistence(FrappeTestCase):
 
         self.assertEqual([card["id"] for card in ordered], ["Employee A", "Employee Z"])
 
-    def test_ancestor_manager_is_not_guessed_when_nearest_occupied_post_is_ambiguous(self):
+    def test_unique_post_ancestor_is_marked_interim_after_ambiguous_positions(self):
         post = {"NodeKey": "employee-post", "ParentKey": "vacant-post"}
         nodes = {
             "vacant-post": {
@@ -342,9 +342,14 @@ class TestOrganizationPersistence(FrappeTestCase):
 
     def test_unit_manager_resolves_from_a_different_branch_of_parent_unit(self):
         nodes = {
+            "organization-root": {
+                "NodeKey": "organization-root",
+                "ParentKey": None,
+                "NodeType": "واحد",
+            },
             "unit-parent": {
                 "NodeKey": "unit-parent",
-                "ParentKey": None,
+                "ParentKey": "organization-root",
                 "NodeType": "واحد",
             },
             "unit-child": {
@@ -387,11 +392,11 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertIsNone(issue)
         self.assertFalse(interim)
 
-    def test_unit_manager_resolution_continues_above_multiple_direct_posts(self):
+    def test_root_unit_post_is_not_assigned_as_manager_for_sibling_units(self):
         nodes = {
             "unit-parent": {
                 "NodeKey": "unit-parent",
-                "ParentKey": None,
+                "ParentKey": "unit-top",
                 "NodeType": "واحد",
             },
             "unit-child": {
@@ -419,7 +424,8 @@ class TestOrganizationPersistence(FrappeTestCase):
         nodes["unit-parent"]["ParentKey"] = "unit-top"
         nodes["unit-top"] = {"NodeKey": "unit-top", "ParentKey": None, "NodeType": "واحد"}
         nodes["post-top"] = {"NodeKey": "post-top", "ParentKey": "unit-top", "NodeType": "پست"}
-        # A unique manager above an ambiguous unit is used as an interim escalation.
+        # A unique post under the organization root is a sibling of the units,
+        # not evidence that it manages every employee in those units.
         manager, issue, interim = _resolve_ancestor_manager(
             nodes["post-employee"], nodes, {"post-top": [{"EmployeeCode": "MGR-TOP"}]},
             {"MGR-TOP": [SimpleNamespace(name="Upper Manager")]},
@@ -429,14 +435,19 @@ class TestOrganizationPersistence(FrappeTestCase):
                 "unit-parent": ["post-owner-candidate", "post-other-candidate"],
             },
         )
-        self.assertEqual(manager, "Upper Manager")
-        self.assertIsNone(issue)
-        self.assertTrue(interim)
+        self.assertIsNone(manager)
+        self.assertTrue(issue)
+        self.assertFalse(interim)
 
-    def test_vacant_unit_post_fallback_is_marked_as_interim(self):
+    def test_root_unit_manager_is_not_used_after_vacancy_but_nonroot_escalation_is_kept(self):
         nodes = {
             "unit-top": {
                 "NodeKey": "unit-top",
+                "ParentKey": "organization-root",
+                "NodeType": "واحد",
+            },
+            "organization-root": {
+                "NodeKey": "organization-root",
                 "ParentKey": None,
                 "NodeType": "واحد",
             },
@@ -486,9 +497,118 @@ class TestOrganizationPersistence(FrappeTestCase):
             },
         )
 
+        self.assertIsNone(manager)
+        self.assertTrue(issue)
+        self.assertFalse(interim)
+
+        manager, issue, interim = _resolve_ancestor_manager(
+            nodes["post-employee"],
+            nodes,
+            {
+                "post-top": [{"EmployeeCode": "MGR-1"}],
+                "post-employee": [{"EmployeeCode": "EMP-1"}],
+            },
+            {"MGR-1": [SimpleNamespace(name="Employee Manager", reports_to="Higher Manager")]},
+            "Employee Report",
+            direct_posts_by_unit={
+                "unit-top": ["post-top"],
+                "unit-middle": ["post-vacant"],
+                "unit-leaf": ["post-employee"],
+            },
+        )
+
         self.assertEqual(manager, "Employee Manager")
         self.assertIsNone(issue)
         self.assertTrue(interim)
+
+    def test_complete_sync_clears_root_interim_manager_without_losing_other_fields(self):
+        def make_employee(code, name, reports_to=None, interim=0):
+            return frappe.get_doc(
+                {
+                    "doctype": "Employee",
+                    "first_name": name,
+                    "employee_number": code,
+                    "company": self.company,
+                    "gender": self.gender,
+                    "date_of_birth": "1990-01-01",
+                    "date_of_joining": "2020-01-01",
+                    "status": "Active",
+                    "reports_to": reports_to,
+                    "custom_rahkaran_interim_manager": interim,
+                }
+            ).insert(ignore_permissions=True)
+
+        manager = make_employee(f"ORG-ROOT-{self.token}", "Root Manager")
+        employee = make_employee(
+            f"ORG-REPORT-{self.token}",
+            "Organization Report",
+            reports_to=manager.name,
+            interim=1,
+        )
+        graph = build_organization_graph(
+            [
+                {
+                    "NodeKey": "organization-root",
+                    "ParentKey": "",
+                    "NodeType": "واحد",
+                },
+                {
+                    "NodeKey": "management-unit",
+                    "ParentKey": "organization-root",
+                    "NodeType": "واحد",
+                },
+                {
+                    "NodeKey": "top-manager-post",
+                    "ParentKey": "management-unit",
+                    "NodeType": "پست",
+                },
+                {
+                    "NodeKey": "top-manager",
+                    "ParentKey": "top-manager-post",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": manager.employee_number,
+                },
+                {
+                    "NodeKey": "employee-unit",
+                    "ParentKey": "management-unit",
+                    "NodeType": "واحد",
+                },
+                {
+                    "NodeKey": "vacant-manager-post",
+                    "ParentKey": "employee-unit",
+                    "NodeType": "پست",
+                },
+                {
+                    "NodeKey": "employee-post",
+                    "ParentKey": "vacant-manager-post",
+                    "NodeType": "پست",
+                },
+                {
+                    "NodeKey": "employee-occupant",
+                    "ParentKey": "employee-post",
+                    "NodeType": "متصدی",
+                    "EmployeeCode": employee.employee_number,
+                },
+            ]
+        )
+
+        applied = sync_employee_organization(
+            graph,
+            self.company,
+            {},
+            {},
+            complete_snapshot=True,
+        )
+
+        self.assertFalse(frappe.db.get_value("Employee", employee.name, "reports_to"))
+        self.assertEqual(
+            frappe.db.get_value("Employee", employee.name, "custom_rahkaran_interim_manager"),
+            0,
+        )
+        self.assertEqual(applied["reports_to_updated"], 1)
+        self.assertTrue(
+            any(issue.get("field") == "reports_to" for issue in applied["issues"])
+        )
 
     def test_reports_to_follows_unit_supervisors_across_branches_and_multiple_levels(self):
         def make_employee(code, name):
@@ -687,12 +807,15 @@ class TestOrganizationPersistence(FrappeTestCase):
         # A live Frappe site may already contain other linked organization
         # nodes; this test only requires that its own stale link is included.
         self.assertGreaterEqual(dry_run["stale_employee_links_cleared"], 1)
+        self.assertGreaterEqual(dry_run["source_nodes_deactivated"], 1)
         self.assertEqual(frappe.db.get_value(DOCTYPE, occupant_name, "employee"), employee.name)
+        self.assertEqual(frappe.db.get_value(DOCTYPE, occupant_name, "source_present"), 1)
 
         complete_result = persist_organization_graph(current_snapshot, complete_snapshot=True)
         self.assertGreaterEqual(complete_result["stale_employee_links_cleared"], 1)
+        self.assertGreaterEqual(complete_result["source_nodes_deactivated"], 1)
         self.assertFalse(frappe.db.get_value(DOCTYPE, occupant_name, "employee"))
-        self.assertFalse(frappe.db.get_value(DOCTYPE, occupant_name, "employee"))
+        self.assertEqual(frappe.db.get_value(DOCTYPE, occupant_name, "source_present"), 0)
         self.assertTrue(frappe.db.exists(DOCTYPE, occupant_name))
 
     def test_standard_hr_organization_is_idempotent_and_uses_exact_parent_keys(self):
@@ -971,7 +1094,7 @@ class TestOrganizationPersistence(FrappeTestCase):
             frappe.db.get_value("Employee", employee.name, "grade"),
             f"گروه شغلی {self.token}",
         )
-        # The nearest occupied ancestor is reached through the verified vacant Post.
+        # A structurally ancestral occupied Post remains a marked escalation.
         self.assertEqual(frappe.db.get_value("Employee", employee.name, "reports_to"), manager.name)
         self.assertEqual(applied["reports_to_updated"], 1)
         group_name = standard["employee_group_map"][f"رسته {self.token}"]
