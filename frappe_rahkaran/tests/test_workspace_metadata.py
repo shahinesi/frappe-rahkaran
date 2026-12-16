@@ -52,12 +52,36 @@ def test_rahkaran_workspace_is_shippable_and_restricted():
         for item in workspace["quick_lists"]
     )
 
-    links = {item["link_to"] for item in workspace["sidebar_items"]}
+    links = {
+        item["link_to"]
+        for item in workspace["sidebar_items"]
+        if item["link_type"] == "DocType"
+    }
     assert links == {
         "Rahkaran Settings",
         "Rahkaran Sync Log",
-        "Rahkaran Organization Node",
     }
-    assert all(item["link_type"] == "DocType" for item in workspace["sidebar_items"])
+    urls = {
+        item["label"]: item["url"]
+        for item in workspace["sidebar_items"]
+        if item["link_type"] == "URL"
+    }
+    assert urls == {
+        "Employee Management Chart": "/desk/hr-setup/organizational-chart",
+        "Full Rahkaran Organization Tree": "/desk/Tree/Rahkaran%20Organization%20Node",
+    }
     link_cards = {item["link_to"] for item in workspace["links"] if item["type"] == "Link"}
-    assert link_cards == links
+    assert link_cards == links | {"Rahkaran Organization Node"}
+
+
+def test_hrms_vertical_layout_is_a_non_overriding_default():
+    app_path = Path(__file__).parents[1]
+    hooks = (app_path / "hooks.py").read_text(encoding="utf-8")
+    asset = (app_path / "public" / "js" / "organizational_chart_defaults.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert "organizational_chart_defaults.js" in hooks
+    assert '"hrms:organizational_chart:layout"' in asset
+    assert 'getItem(key)' in asset
+    assert 'setItem(key, "columns")' in asset

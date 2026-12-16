@@ -45,6 +45,7 @@
   "sidebar_items": [
     {"type": "Link", "label": "Rahkaran Settings", "link_type": "DocType", "link_to": "Rahkaran Settings", "child": 0, "indent": 0, "collapsible": 0, "keep_closed": 0, "open_in_new_tab": 0, "show_arrow": 0},
     {"type": "Link", "label": "Rahkaran Sync Log", "link_type": "DocType", "link_to": "Rahkaran Sync Log", "child": 0, "indent": 0, "collapsible": 0, "keep_closed": 0, "open_in_new_tab": 0, "show_arrow": 0},
-    {"type": "Link", "label": "Rahkaran Organization Node", "link_type": "DocType", "link_to": "Rahkaran Organization Node", "child": 0, "indent": 0, "collapsible": 0, "keep_closed": 0, "open_in_new_tab": 0, "show_arrow": 0}
+    {"type": "Link", "label": "Employee Management Chart", "link_type": "URL", "url": "/desk/hr-setup/organizational-chart", "child": 0, "indent": 0, "collapsible": 0, "keep_closed": 0, "open_in_new_tab": 0, "show_arrow": 0},
+    {"type": "Link", "label": "Full Rahkaran Organization Tree", "link_type": "URL", "url": "/desk/Tree/Rahkaran%20Organization%20Node", "child": 0, "indent": 0, "collapsible": 0, "keep_closed": 0, "open_in_new_tab": 0, "show_arrow": 0}
   ]
 }
