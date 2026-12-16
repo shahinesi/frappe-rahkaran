@@ -1355,6 +1355,7 @@ def sync_employee_organization(
                 "department",
                 "payroll_cost_center",
                 "custom_rahkaran_managed_payroll_cost_center",
+                "custom_rahkaran_interim_manager",
                 "leave_approver",
                 "expense_approver",
                 "shift_request_approver",
@@ -1363,6 +1364,9 @@ def sync_employee_organization(
             limit_page_length=50000,
         ):
             employees_by_code.setdefault(employee.employee_number, []).append(employee)
+    source_employee_names = {
+        employee.name for matches in employees_by_code.values() for employee in matches
+    }
 
     occupants_by_post = {}
     for node in occupants:
@@ -1571,6 +1575,20 @@ def sync_employee_organization(
     # values agree across every reported assignment.
     assignments = {}
     for code, candidates in candidates_by_code.items():
+        # A full snapshot can clear a marked interim edge or a link to a manager
+        # absent from the source. Other unresolved reports_to links may be manual.
+        has_managed_interim_manager = any(
+            bool(employee.get("custom_rahkaran_interim_manager"))
+            for employee, _candidate, _node, _name in candidates
+        )
+        has_manager_absent_from_complete_source = any(
+            employee.get("reports_to") and employee.get("reports_to") not in source_employee_names
+            for employee, _candidate, _node, _name in candidates
+        )
+        may_clear_unresolved_manager = bool(
+            complete_snapshot
+            and (has_managed_interim_manager or has_manager_absent_from_complete_source)
+        )
         field_values = {}
         for fieldname in (
             "department",
@@ -1594,22 +1612,24 @@ def sync_employee_organization(
                         "Multiple occupant posts give conflicting values for this Employee field.",
                     )
                 )
-                if fieldname == "reports_to" and complete_snapshot:
+                if fieldname in {
+                    "reports_to",
+                    "custom_rahkaran_interim_manager",
+                } and may_clear_unresolved_manager:
                     # The complete source snapshot no longer proves one manager.
-                    # Clear any stale manager link instead of preserving access.
+                    # Clear only a stale integration edge or a manager absent from source.
                     field_values[fieldname] = None
                 continue
             value = next(iter(values))
-            if value is not None or (
-                complete_snapshot
-                and fieldname
-                in {
-                    "reports_to",
-                    "custom_rahkaran_interim_manager",
-                    "payroll_cost_center",
-                }
-            ):
+            if value is not None:
                 field_values[fieldname] = value
+            elif complete_snapshot and fieldname == "payroll_cost_center":
+                field_values[fieldname] = None
+            elif may_clear_unresolved_manager and fieldname in {
+                "reports_to",
+                "custom_rahkaran_interim_manager",
+            }:
+                field_values[fieldname] = None
         if field_values:
             assignments[candidates[0][0].name] = (code, candidates[0][3], field_values)
 

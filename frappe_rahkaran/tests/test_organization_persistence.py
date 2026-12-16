@@ -982,8 +982,34 @@ class TestOrganizationPersistence(FrappeTestCase):
         )
         self.assertEqual(incomplete["reports_to_updated"], 0)
         self.assertEqual(frappe.db.get_value("Employee", employee.name, "reports_to"), manager.name)
+        frappe.db.set_value("Employee", employee.name, "custom_rahkaran_interim_manager", 1)
+
+        manually_linked = frappe.get_doc(
+            {
+                "doctype": "Employee",
+                "first_name": "Manual Reporting Link",
+                "employee_number": f"ORG-MANUAL-{self.token}",
+                "company": self.company,
+                "gender": self.gender,
+                "date_of_birth": "1990-01-01",
+                "date_of_joining": "2020-01-01",
+                "status": "Active",
+                "reports_to": manager.name,
+                "custom_rahkaran_interim_manager": 0,
+            }
+        ).insert(ignore_permissions=True)
+        incomplete_graph_rows = [row for row in graph["raw_rows"].values()]
+        incomplete_graph_rows.append(
+            {
+                "NodeKey": f"manual-occupant-{self.token}",
+                "ParentKey": f"employee-post-{self.token}",
+                "NodeType": "متصدی",
+                "EmployeeCode": manually_linked.employee_number,
+            }
+        )
+        complete_graph = build_organization_graph(incomplete_graph_rows)
         complete = sync_employee_organization(
-            graph_without_manager,
+            complete_graph,
             self.company,
             repeated["department_map"],
             repeated["designation_map"],
@@ -991,6 +1017,9 @@ class TestOrganizationPersistence(FrappeTestCase):
         )
         self.assertEqual(complete["reports_to_updated"], 1)
         self.assertFalse(frappe.db.get_value("Employee", employee.name, "reports_to"))
+        self.assertEqual(
+            frappe.db.get_value("Employee", manually_linked.name, "reports_to"), manager.name
+        )
 
     def test_hr_references_use_job_group_and_job_class_not_post_grade(self):
         manager_code = f"ORG-M-{self.token}"
