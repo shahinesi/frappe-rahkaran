@@ -170,7 +170,19 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             "designation_employee_codes": {"E-123"},
             "employee_designations_by_code": {},
         }
-        with patch("frappe_rahkaran.sync.service.frappe.get_all", return_value=["Unverified"]):
+        original_get_all = frappe.get_all
+
+        def reject_employee_report_title_lookup(doctype, *args, **kwargs):
+            if doctype == "Designation" and kwargs.get("filters") == {
+                "designation_name": "Unverified Employee Report Title"
+            }:
+                raise AssertionError("the stale Employee Report title must not be queried")
+            return original_get_all(doctype, *args, **kwargs)
+
+        with patch(
+            "frappe_rahkaran.sync.service.frappe.get_all",
+            side_effect=reject_employee_report_title_lookup,
+        ):
             result = _employee_values(
                 values, self.settings, "Active", organization=organization
             )
