@@ -66,6 +66,7 @@ COPY --chown=frappe:frappe --from=hrms /license.txt /home/frappe/frappe-bench/ap
 COPY --chown=frappe:frappe --from=hrms /README.md /home/frappe/frappe-bench/apps/hrms/README.md
 COPY --chown=frappe:frappe --from=hrms /package.json /home/frappe/frappe-bench/apps/hrms/package.json
 COPY --chown=frappe:frappe --from=hrms /yarn.lock /home/frappe/frappe-bench/apps/hrms/yarn.lock
+COPY --chown=frappe:frappe docker/patch_hrms_organizational_chart.py /tmp/rahkaran-build/patch_hrms_organizational_chart.py
 
 RUN test -n "${HRMS_COMMIT}" \
     && test -n "${RAHKARAN_BRANCH}" \
@@ -81,6 +82,11 @@ RUN test -n "${HRMS_COMMIT}" \
     && rm -f /tmp/rahkaran-build/hrms-source-commit
 
 RUN grep -qxF hrms sites/apps.txt || printf 'hrms\n' >> sites/apps.txt
+
+# Add Rahkaran's Hybrid option to the existing HRMS chart component. The patch
+# validates exact upstream anchors and fails the build if HRMS changes.
+RUN ./env/bin/python /tmp/rahkaran-build/patch_hrms_organizational_chart.py \
+    --hrms-root apps/hrms/hrms/hr/page/organizational_chart
 
 # Build app assets in the same standard Bench process used for the base image,
 # then merge them into the image asset directory consumed by frappe_docker's
@@ -104,6 +110,7 @@ RUN bench build --app hrms \
     && test -f assets/frappe_rahkaran/js/rahkaran_settings.js \
     && test -f assets/assets.json \
     && test -f assets/assets-rtl.json \
+    && rm -f /tmp/rahkaran-build/patch_hrms_organizational_chart.py \
     && rm -rf /tmp/rahkaran-build
 
 LABEL org.opencontainers.image.title="Frappe ERPNext v17 with HRMS and Rahkaran" \
