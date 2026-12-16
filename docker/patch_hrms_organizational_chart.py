@@ -66,6 +66,22 @@ const hybrid_employees = computed(() =>
 	team.value.filter((member) => !(Number(chart.nodes[member]?.reports) > 0)),
 );
 
+function hybrid_manager_connector(index) {
+	const last = hybrid_managers.value.length - 1;
+	if (!last) return "start-1/2 top-0 h-8 border-s";
+	if (index === 0) return "start-1/2 end-0 top-0 h-8 rounded-ss-[12px] border-s border-t";
+	if (index === last) {
+		return "start-0 end-[calc(50%_-_1px)] top-0 h-8 rounded-se-[12px] border-e border-t";
+	}
+	return "inset-x-0 top-0 h-8 border-t";
+}
+
+function hybrid_employee_line_above(index) {
+	const last = index === hybrid_employees.value.length - 1;
+	if (index === 0) return last ? "-top-8 h-12" : "-top-8 h-[60px]";
+	return last ? "-top-2 h-6" : "-top-2 h-9";
+}
+
 // In Hybrid, each manager branch stays beside its peers while direct employees
 // without reports form a separate vertical group under the same manager.
 const stacked = computed(() => true);''',
@@ -88,21 +104,52 @@ const stacked = computed(() => true);''',
 
 		<div v-if="team.length" class="relative mt-8 flex items-start gap-8 pt-8">
 			<span
-				class="absolute start-1/2 -top-8 h-8 border-s border-outline-gray-3"
+				class="pointer-events-none absolute start-1/2 -top-8 h-8 border-s border-outline-gray-3"
 			/>
-			<div v-if="hybrid_employees.length" class="relative flex flex-col gap-2 pt-8">
+			<span
+				v-if="hybrid_employees.length && hybrid_managers.length"
+				class="pointer-events-none absolute inset-x-0 top-0 border-t border-outline-gray-3"
+			/>
+			<span
+				v-else-if="hybrid_employees.length"
+				class="pointer-events-none absolute start-[60px] end-1/2 top-0 border-t border-outline-gray-3"
+			/>
+			<div v-if="hybrid_employees.length" class="relative flex flex-col gap-2 ps-12 pt-8">
 				<span
-					class="absolute start-1/2 top-0 h-8 border-s border-outline-gray-3"
+					class="pointer-events-none absolute start-[60px] -top-8 h-8 border-s border-outline-gray-3"
 				/>
-				<TreeNode v-for="member in hybrid_employees" :key="member" :id="member" />
-			</div>
-			<div v-if="hybrid_managers.length" class="relative flex items-start gap-8 pt-8">
-				<span
-					class="absolute start-1/2 top-0 h-8 border-s border-outline-gray-3"
-				/>
-				<div v-for="member in hybrid_managers" :key="member" class="relative">
+				<div v-for="(member, index) in hybrid_employees" :key="member" class="relative">
 					<span
-						class="absolute start-1/2 -top-8 h-8 border-s border-outline-gray-3"
+						class="pointer-events-none absolute -start-3 border-s border-outline-gray-3"
+						:class="hybrid_employee_line_above(index)"
+					/>
+					<template v-if="index < hybrid_employees.length - 1">
+						<span
+							class="pointer-events-none absolute -start-3 bottom-0 top-7 border-s border-outline-gray-3"
+						/>
+						<span
+							class="pointer-events-none absolute -start-3 top-7 w-3 border-t border-outline-gray-3"
+						/>
+					</template>
+					<span
+						v-else
+						class="pointer-events-none absolute -start-3 top-4 h-3 w-3 rounded-es-[12px] border-b border-s border-outline-gray-3"
+					/>
+					<TreeNode :id="member" />
+				</div>
+			</div>
+			<div v-if="hybrid_managers.length" class="relative flex items-start pt-8">
+				<span
+					class="pointer-events-none absolute start-1/2 -top-8 h-16 border-s border-outline-gray-3"
+				/>
+				<div v-for="(member, index) in hybrid_managers" :key="member" class="relative px-2.5 pt-8">
+					<span
+						class="pointer-events-none absolute border-outline-gray-3"
+						:class="hybrid_manager_connector(index)"
+					/>
+					<span
+						v-if="index > 0 && index < hybrid_managers.length - 1"
+						class="pointer-events-none absolute start-1/2 top-0 h-8 border-s border-outline-gray-3"
 					/>
 					<TreeNode :id="member" />
 				</div>
