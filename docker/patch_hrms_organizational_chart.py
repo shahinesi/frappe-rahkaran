@@ -120,20 +120,20 @@ const stacked = computed(() => true);''',
 				/>
 				<div v-for="(member, index) in hybrid_employees" :key="member" class="relative">
 					<span
-						class="pointer-events-none absolute -start-3 border-s border-outline-gray-3"
+						class="pointer-events-none absolute start-3 border-s border-outline-gray-3"
 						:class="hybrid_employee_line_above(index)"
 					/>
 					<template v-if="index < hybrid_employees.length - 1">
 						<span
-							class="pointer-events-none absolute -start-3 bottom-0 top-7 border-s border-outline-gray-3"
+							class="pointer-events-none absolute start-3 bottom-0 top-7 border-s border-outline-gray-3"
 						/>
 						<span
-							class="pointer-events-none absolute -start-3 top-7 w-3 border-t border-outline-gray-3"
+							class="pointer-events-none absolute start-0 top-7 w-3 border-t border-outline-gray-3"
 						/>
 					</template>
 					<span
 						v-else
-						class="pointer-events-none absolute -start-3 top-4 h-3 w-3 rounded-es-[12px] border-b border-s border-outline-gray-3"
+						class="pointer-events-none absolute start-0 top-4 h-3 w-3 rounded-ee-[12px] border-b border-e border-outline-gray-3"
 					/>
 					<TreeNode :id="member" />
 				</div>
