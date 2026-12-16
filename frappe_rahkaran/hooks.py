@@ -7,9 +7,18 @@ app_license = "MIT"
 
 required_apps = ["erpnext", "hrms"]
 
-# HRMS ships a standard vertical team layout for its organizational chart. Set it as
-# the browser default without modifying HRMS; users can still switch layouts normally.
+# HRMS ships a standard vertical team layout for its organizational chart. Keep
+# that layout selected without modifying the upstream HRMS page.
 app_include_js = ["/assets/frappe_rahkaran/js/organizational_chart_defaults.js"]
+
+override_whitelisted_methods = {
+    "hrms.hr.page.organizational_chart.organizational_chart.get_children": (
+        "frappe_rahkaran.api.get_organizational_chart_children"
+    ),
+    "hrms.hr.page.organizational_chart.organizational_chart.get_all_nodes": (
+        "frappe_rahkaran.api.get_all_organizational_chart_nodes"
+    ),
+}
 
 fixtures = [
     {

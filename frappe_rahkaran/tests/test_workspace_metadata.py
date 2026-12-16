@@ -74,7 +74,7 @@ def test_rahkaran_workspace_is_shippable_and_restricted():
     assert link_cards == links | {"Rahkaran Organization Node"}
 
 
-def test_hrms_vertical_layout_is_a_non_overriding_default():
+def test_hrms_uses_vertical_layout_and_stable_source_order():
     app_path = Path(__file__).parents[1]
     hooks = (app_path / "hooks.py").read_text(encoding="utf-8")
     asset = (app_path / "public" / "js" / "organizational_chart_defaults.js").read_text(
@@ -83,5 +83,11 @@ def test_hrms_vertical_layout_is_a_non_overriding_default():
 
     assert "organizational_chart_defaults.js" in hooks
     assert '"hrms:organizational_chart:layout"' in asset
-    assert 'getItem(key)' in asset
+    assert '"frappe_rahkaran:organizational_chart:layout_default"' in asset
+    assert 'getItem(defaultVersionKey) !== "columns-v1"' in asset
     assert 'setItem(key, "columns")' in asset
+    assert 'get_tree_nodes: "frappe_rahkaran.api.get_organization_tree_nodes"' in asset
+
+    assert "override_whitelisted_methods" in hooks
+    assert "frappe_rahkaran.api.get_organizational_chart_children" in hooks
+    assert "frappe_rahkaran.api.get_all_organizational_chart_nodes" in hooks

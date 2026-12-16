@@ -13,6 +13,8 @@ from frappe_rahkaran.rahkaran.doctype.rahkaran_settings.rahkaran_settings import
 from frappe_rahkaran.reporting.report_client import inspect_report
 from frappe_rahkaran.sync.service import run_sync
 
+ORGANIZATION_NODE_DOCTYPE = "Rahkaran Organization Node"
+
 
 class _PlainTextErrorParser(HTMLParser):
 	"""Drop markup from server error messages without rendering or fetching it."""
@@ -175,7 +177,6 @@ def test_report(report_type):
 		contracts = {
 			"employee": {
 				"id", "employeeCode", "partyId", "fullName", "nationalId", "mobile",
-                "gender", "genderTitle", "birthDatePersian",
 				"employeeStatus", "employeeStatusTitle", "statuteId", "statuteNumber",
 				"statuteStatus", "statuteStatusTitle", "applyDate", "expiryDate", "confirmDate",
 				"employmentTypeId", "employmentTypeTitle", "departmentId", "departmentTitle",
@@ -275,3 +276,88 @@ def retry_failed_sync(log_name, dry_run=0):
 	if log.status != "Failed":
 		frappe.throw(_("Only a failed synchronization can be retried."))
 	return run_sync(dry_run=bool(cint(dry_run)), retry_of=log.name)
+
+
+@frappe.whitelist()
+def get_organization_tree_nodes(doctype, parent="", **kwargs):
+	"""Serve the standard Frappe Tree View in Rahkaran source order."""
+	if doctype != ORGANIZATION_NODE_DOCTYPE:
+		frappe.throw(_("This endpoint only serves the Rahkaran organization tree."))
+	if not frappe.has_permission(ORGANIZATION_NODE_DOCTYPE, ptype="read"):
+		frappe.throw(
+			_("You do not have permission to read the Rahkaran organization tree."),
+			frappe.PermissionError,
+		)
+	if not frappe.db.has_column(ORGANIZATION_NODE_DOCTYPE, "source_order"):
+		frappe.throw(_("Run the app migration before opening the Rahkaran organization tree."))
+
+	filters = {"parent_node": parent} if parent else {"parent_node": ["is", "not set"]}
+	return frappe.get_all(
+		ORGANIZATION_NODE_DOCTYPE,
+		filters=filters,
+		fields=["name as value", "node_title as title", "is_group as expandable"],
+		order_by="source_order asc, lft asc, name asc",
+		limit_page_length=0,
+	)
+
+
+@frappe.whitelist()
+def get_organizational_chart_children(company, parent=None):
+	"""Keep HRMS chart access rules and cards, ordering teams by source hierarchy."""
+	from hrms.hr.page.organizational_chart.organizational_chart import (
+		get_children as get_hrms_chart_children,
+	)
+
+	children = get_hrms_chart_children(company, parent)
+	return _sort_hrms_chart_nodes(children)
+
+
+@frappe.whitelist()
+def get_all_organizational_chart_nodes(company):
+	"""Keep HRMS expand-all behavior and order every loaded employee by source hierarchy."""
+	from hrms.hr.page.organizational_chart.organizational_chart import (
+		get_all_nodes as get_hrms_chart_nodes,
+	)
+
+	nodes = get_hrms_chart_nodes(company)
+	return _sort_hrms_chart_nodes(nodes)
+
+
+def _sort_hrms_chart_nodes(nodes):
+	"""Stable-sort HRMS chart cards by linked Rahkaran occupant order."""
+	if not nodes or not frappe.db.has_column(ORGANIZATION_NODE_DOCTYPE, "source_order"):
+		return nodes
+
+	employee_names = [node.get("id") for node in nodes if node.get("id")]
+	if not employee_names:
+		return nodes
+
+	organization_nodes = frappe.get_all(
+		ORGANIZATION_NODE_DOCTYPE,
+		filters={"employee": ["in", employee_names]},
+		fields=["employee", "source_order", "lft"],
+		order_by="source_order asc, lft asc, name asc",
+		limit_page_length=0,
+	)
+	source_order_by_employee = {}
+	for node in organization_nodes:
+		employee = node.get("employee")
+		source_order = node.get("source_order")
+		order = source_order if source_order is not None else node.get("lft")
+		if employee and order is not None:
+			source_order_by_employee.setdefault(employee, order)
+
+	return _sort_chart_nodes_by_source_order(nodes, source_order_by_employee)
+
+
+def _sort_chart_nodes_by_source_order(nodes, source_order_by_employee):
+	"""Stable-sort chart cards by their linked occupant node; retain unmatched card order."""
+	original_position = {node.get("id"): index for index, node in enumerate(nodes)}
+	return sorted(
+		nodes,
+		key=lambda node: (
+			node.get("id") not in source_order_by_employee,
+			source_order_by_employee.get(node.get("id"), 0),
+			original_position.get(node.get("id"), 0),
+		),
+	)

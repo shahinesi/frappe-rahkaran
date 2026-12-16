@@ -31,7 +31,8 @@ def persist_organization_graph(graph, dry_run=False, *, complete_snapshot=False)
         "missing_parent_nodes": 0,
         "stale_employee_links_cleared": 0,
     }
-    ordered_keys = _topological_order(nodes)
+    ordered_keys = _source_hierarchy_order(nodes)
+    source_order = {key: index for index, key in enumerate(ordered_keys, start=1)}
     stale_names = _stale_link_names(nodes, complete_snapshot=complete_snapshot)
     if dry_run:
         for key in ordered_keys:
@@ -76,6 +77,10 @@ def persist_organization_graph(graph, dry_run=False, *, complete_snapshot=False)
                 ),
                 # Preserve this as text. It is the only permitted cross-report join key.
                 "employee_code": _optional_text(node.get("EmployeeCode")),
+                # Persist the source hierarchy's depth-first order independently of
+                # Frappe's nested-set coordinates. Both tree and employee chart views
+                # can then render source siblings consistently after every sync.
+                "source_order": source_order[key],
                 "is_group": int(
                     bool(graph["children"].get(key))
                     or bool(frappe.db.exists(DOCTYPE, {"parent_node": key}))
@@ -2431,19 +2436,45 @@ def _optional_text(value):
 
 
 def _topological_order(nodes):
-    """Place in-snapshot parents before children; unknown parents become roots."""
+    """Place in-snapshot parents before children, retaining source order among peers."""
     remaining = set(nodes)
     ordered = []
     while remaining:
-        ready = sorted(
+        ready = [
             key
-            for key in remaining
-            if not nodes[key].get("ParentKey")
-            or nodes[key]["ParentKey"] not in nodes
-            or nodes[key]["ParentKey"] not in remaining
-        )
+            for key, node in nodes.items()
+            if key in remaining
+            and (
+                not node.get("ParentKey")
+                or node["ParentKey"] not in nodes
+                or node["ParentKey"] not in remaining
+            )
+        ]
         if not ready:
             frappe.throw(_("The organization hierarchy contains a cycle."))
         ordered.extend(ready)
         remaining.difference_update(ready)
+    return ordered
+
+
+def _source_hierarchy_order(nodes):
+    """Return a stable source-ordered preorder, with every parent before its children."""
+    # Validate cycles first and keep malformed external-parent rows as independent roots,
+    # matching the loss-preserving behavior of the organization snapshot.
+    _topological_order(nodes)
+    children = {key: [] for key in nodes}
+    roots = []
+    for key, node in nodes.items():
+        parent = node.get("ParentKey")
+        if parent in children:
+            children[parent].append(key)
+        else:
+            roots.append(key)
+
+    ordered = []
+    stack = list(reversed(roots))
+    while stack:
+        key = stack.pop()
+        ordered.append(key)
+        stack.extend(reversed(children[key]))
     return ordered

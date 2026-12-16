@@ -592,3 +592,7 @@
 "Some Employee Designations could not be resolved.","نگاشت عنوان شغلی برخی کارکنان قابل تعیین نبود.",""
 "Provide a gender code in Rahkaran, then rerun synchronization.","کد جنسیت را در راهکاران ثبت و همگام‌سازی را دوباره اجرا کنید.",""
 "Provide a gender title in Rahkaran, then rerun synchronization.","عنوان جنسیت را در راهکاران ثبت و همگام‌سازی را دوباره اجرا کنید.",""
+"Source Order","ترتیب منبع",""
+"This endpoint only serves the Rahkaran organization tree.","این سرویس فقط برای نمایش درخت سازمانی راهکاران است.",""
+"You do not have permission to read the Rahkaran organization tree.","شما مجوز مشاهده درخت سازمانی راهکاران را ندارید.",""
+"Run the app migration before opening the Rahkaran organization tree.","پیش از بازکردن درخت سازمانی راهکاران، مهاجرت اپ را اجرا کنید.",""

@@ -7,7 +7,7 @@
  "title_field": "node_title",
  "is_tree": 1,
  "nsm_parent_field": "parent_node",
- "field_order": ["node_key", "parent_key", "parent_node", "node_type", "node_title", "department_code", "post_code", "employee_code", "employee", "source_data", "last_seen_at", "is_group", "old_parent", "lft", "rgt"],
+ "field_order": ["node_key", "parent_key", "parent_node", "node_type", "node_title", "department_code", "post_code", "employee_code", "employee", "source_order", "source_data", "last_seen_at", "is_group", "old_parent", "lft", "rgt"],
  "fields": [
   {"fieldname": "node_key", "fieldtype": "Data", "label": "Rahkaran Node Key", "reqd": 1, "unique": 1, "in_list_view": 1, "read_only": 1},
   {"fieldname": "parent_key", "fieldtype": "Data", "label": "Rahkaran Parent Key", "read_only": 1},
@@ -18,6 +18,7 @@
   {"fieldname": "post_code", "fieldtype": "Data", "label": "Rahkaran Post Code", "read_only": 1, "in_list_view": 1},
   {"fieldname": "employee_code", "fieldtype": "Data", "label": "Rahkaran Employee Code", "read_only": 1},
   {"fieldname": "employee", "fieldtype": "Link", "label": "Employee", "options": "Employee", "read_only": 1},
+  {"fieldname": "source_order", "fieldtype": "Int", "label": "Source Order", "read_only": 1, "hidden": 1, "in_list_view": 0},
   {"fieldname": "source_data", "fieldtype": "Code", "label": "Source Data", "options": "JSON", "read_only": 1},
   {"fieldname": "last_seen_at", "fieldtype": "Datetime", "label": "Last Seen in Rahkaran Report", "read_only": 1},
   {"default": "0", "fieldname": "is_group", "fieldtype": "Check", "label": "Is Group", "read_only": 1},

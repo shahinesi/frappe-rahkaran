@@ -2,11 +2,13 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from frappe_rahkaran.api import _sort_chart_nodes_by_source_order
 from frappe_rahkaran.install import ensure_office_profile_defaults
 from frappe_rahkaran.sync.organization import build_organization_graph
 from frappe_rahkaran.sync.organization_persistence import (
@@ -173,6 +175,132 @@ class TestOrganizationPersistence(FrappeTestCase):
         nodes = [frappe.get_doc(DOCTYPE, key) for key in keys]
         self.assertTrue(all(node.lft < node.rgt for node in nodes))
         self.assertTrue(all(nodes[index].lft < nodes[index + 1].lft for index in range(7)))
+
+    def test_source_order_is_recursive_and_preserved_for_tree_and_chart(self):
+        from frappe_rahkaran.api import get_organization_tree_nodes
+
+        root = f"root-{self.token}"
+        first_unit = f"unit-z-{self.token}"
+        second_unit = f"unit-a-{self.token}"
+        first_post = f"post-z-{self.token}"
+        second_post = f"post-a-{self.token}"
+        first_employee = f"employee-z-{self.token}"
+        second_employee = f"employee-a-{self.token}"
+        graph = build_organization_graph(
+            [
+                {"NodeKey": root, "ParentKey": "", "NodeType": "واحد"},
+                {"NodeKey": first_unit, "ParentKey": root, "NodeType": "واحد"},
+                {"NodeKey": second_unit, "ParentKey": root, "NodeType": "واحد"},
+                {"NodeKey": first_post, "ParentKey": first_unit, "NodeType": "پست"},
+                {"NodeKey": second_post, "ParentKey": second_unit, "NodeType": "پست"},
+                {
+                    "NodeKey": first_employee,
+                    "ParentKey": first_post,
+                    "NodeType": "متصدی",
+                    "EmployeeCode": f"Z-{self.token}",
+                },
+                {
+                    "NodeKey": second_employee,
+                    "ParentKey": second_post,
+                    "NodeType": "متصدی",
+                    "EmployeeCode": f"A-{self.token}",
+                },
+            ]
+        )
+
+        persist_organization_graph(graph)
+        persisted_order = frappe.get_all(
+            DOCTYPE,
+            filters={"node_key": ["in", list(graph["nodes"])]},
+            fields=["node_key", "source_order"],
+            order_by="source_order asc",
+        )
+        self.assertEqual(
+            [row.node_key for row in persisted_order],
+            [
+                root,
+                first_unit,
+                first_post,
+                first_employee,
+                second_unit,
+                second_post,
+                second_employee,
+            ],
+        )
+        tree_children = get_organization_tree_nodes(DOCTYPE, root)
+        self.assertEqual(
+            [row.value for row in tree_children],
+            [first_unit, second_unit],
+        )
+
+        cards = [
+            {"id": f"Employee {self.token} Z", "name": "Z"},
+            {"id": f"Employee {self.token} A", "name": "A"},
+            {"id": f"Employee {self.token} Manual", "name": "Manual"},
+        ]
+        ordered_cards = _sort_chart_nodes_by_source_order(
+            cards,
+            {
+                cards[0]["id"]: 4,
+                cards[1]["id"]: 2,
+            },
+        )
+        self.assertEqual(
+            [card["name"] for card in ordered_cards],
+            ["A", "Z", "Manual"],
+        )
+
+    def test_hrms_chart_endpoint_orders_by_linked_rahkaran_nodes(self):
+        from frappe_rahkaran.api import (
+            get_all_organizational_chart_nodes,
+            get_organizational_chart_children,
+        )
+
+        cards = [
+            {"id": "Employee Z", "name": "Z"},
+            {"id": "Employee A", "name": "A"},
+        ]
+        with (
+            patch(
+                "hrms.hr.page.organizational_chart.organizational_chart.get_children",
+                return_value=cards,
+            ),
+            patch(
+                "hrms.hr.page.organizational_chart.organizational_chart.get_all_nodes",
+                return_value=cards,
+            ),
+            patch("frappe_rahkaran.api.frappe.db.has_column", return_value=True),
+            patch(
+                "frappe_rahkaran.api.frappe.get_all",
+                return_value=[
+                    {"employee": "Employee A", "source_order": 3, "lft": 50},
+                    {"employee": "Employee Z", "source_order": 12, "lft": 20},
+                ],
+            ),
+        ):
+            result = get_organizational_chart_children("شهرفرش", "Manager")
+            expand_all = get_all_organizational_chart_nodes("شهرفرش")
+
+        self.assertEqual([card["id"] for card in result], ["Employee A", "Employee Z"])
+        self.assertEqual([card["id"] for card in expand_all], ["Employee A", "Employee Z"])
+
+    def test_hrms_chart_order_uses_existing_nested_set_before_next_sync(self):
+        from frappe_rahkaran.api import _sort_hrms_chart_nodes
+
+        cards = [
+            {"id": "Employee Z", "name": "Z"},
+            {"id": "Employee A", "name": "A"},
+        ]
+        with patch(
+            "frappe_rahkaran.api.frappe.get_all",
+            return_value=[
+                {"employee": "Employee A", "source_order": None, "lft": 3},
+                {"employee": "Employee Z", "source_order": None, "lft": 12},
+            ],
+        ):
+            ordered = _sort_hrms_chart_nodes(cards)
+
+        self.assertEqual([card["id"] for card in ordered], ["Employee A", "Employee Z"])
 
     def test_ancestor_manager_is_not_guessed_when_nearest_occupied_post_is_ambiguous(self):
         post = {"NodeKey": "employee-post", "ParentKey": "vacant-post"}
