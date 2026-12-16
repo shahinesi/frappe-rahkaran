@@ -305,7 +305,7 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertIsNone(issue)
         self.assertTrue(interim)
 
-    def test_vacant_unit_post_falls_back_to_nearest_occupied_ancestor_unit(self):
+    def test_vacant_unit_post_fallback_is_marked_as_interim(self):
         nodes = {
             "unit-top": {
                 "NodeKey": "unit-top",
@@ -342,8 +342,14 @@ class TestOrganizationPersistence(FrappeTestCase):
         manager, issue, interim = _resolve_ancestor_manager(
             nodes["post-employee"],
             nodes,
-            {"post-top": [{"EmployeeCode": "MGR-1"}]},
-            {"MGR-1": [SimpleNamespace(name="Employee Manager")]},
+            {
+                "post-top": [{"EmployeeCode": "MGR-1"}],
+                "post-employee": [{"EmployeeCode": "EMP-1"}],
+            },
+            {
+                "MGR-1": [SimpleNamespace(name="Employee Manager")],
+                "EMP-1": [SimpleNamespace(name="Employee Report")],
+            },
             "Employee Report",
             direct_posts_by_unit={
                 "unit-top": ["post-top"],
@@ -354,7 +360,7 @@ class TestOrganizationPersistence(FrappeTestCase):
 
         self.assertEqual(manager, "Employee Manager")
         self.assertIsNone(issue)
-        self.assertFalse(interim)
+        self.assertTrue(interim)
 
     def test_reports_to_follows_unit_supervisors_across_branches_and_multiple_levels(self):
         def make_employee(code, name):

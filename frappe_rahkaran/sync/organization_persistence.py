@@ -2160,8 +2160,9 @@ def _resolve_ancestor_manager(
     crosses a Unit, its sole direct Post is also a valid unit-level supervisor
     candidate, even when the employee's Post is in another branch of that Unit.
     Ambiguous or vacant candidates are skipped while walking the source path.
-    A unique manager above them is returned as an interim escalation. Titles,
-    grades, and row order never break a tie.
+    A unique manager above them is returned as an interim escalation, and the
+    relationship is marked interim whenever an explicit supervisory post was
+    bypassed. Titles, grades, and row order never break a tie.
     """
     if not post:
         return None, None, False
@@ -2194,6 +2195,10 @@ def _resolve_ancestor_manager(
         for candidate_post in candidate_posts:
             manager_occupants = occupants_by_post.get(candidate_post, [])
             if not manager_occupants:
+                unresolved.append(
+                    "The nearest supervisor Post is vacant; the source path "
+                    "continues to a higher occupied manager."
+                )
                 continue
             if len(manager_occupants) != 1:
                 unresolved.append(

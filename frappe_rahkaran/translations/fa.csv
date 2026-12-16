@@ -6,6 +6,7 @@
 "Rahkaran Sync Log","گزارش همگام‌سازی راهکاران",""
 "Rahkaran Organization Node","گره ساختار سازمانی راهکاران",""
 "The reports_to link is an upstream escalation because the direct source manager is ambiguous.","پیوند مدیر بالادست به‌صورت ارجاع موقت ثبت شده است، چون مدیر مستقیم در منبع مبهم است.",""
+"The nearest supervisor Post is vacant; the source path continues to a higher occupied manager.","پست سرپرستی نزدیک‌تر در ساختار راهکاران خالی است؛ ارجاع به مدیر بالادستی دارای متصدی ادامه می‌یابد.",""
 "Integration","یکپارچه‌سازی",""
 "Enable Scheduled Synchronization","فعال‌سازی همگام‌سازی زمان‌بندی‌شده",""
 "Synchronization Interval (Minutes)","فاصلهٔ همگام‌سازی (دقیقه)",""
