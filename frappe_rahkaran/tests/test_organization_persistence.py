@@ -13,6 +13,7 @@ from frappe_rahkaran.install import ensure_office_profile_defaults
 from frappe_rahkaran.sync.organization import build_organization_graph
 from frappe_rahkaran.sync.organization_persistence import (
     DOCTYPE,
+    _post_responsibility_rank,
     _resolve_ancestor_manager,
     _sync_branches,
     _sync_employee_group_memberships,
@@ -38,6 +39,96 @@ class TestOrganizationPersistence(FrappeTestCase):
     def setUp(self):
         super().setUp()
         self.token = uuid4().hex
+
+    def test_vacant_unit_head_uses_unique_higher_responsibility_substitute(self):
+        nodes = {
+            "root": {"NodeKey": "root", "ParentKey": None, "NodeType": "واحد"},
+            "customer-unit": {
+                "NodeKey": "customer-unit", "ParentKey": "root", "NodeType": "واحد",
+                "DepartmentCode": "UNIT-A",
+            },
+            "chair": {
+                "NodeKey": "chair", "ParentKey": "customer-unit", "NodeType": "پست",
+                "PostTitle": "رئیس امور مشتریان",
+            },
+            "senior-specialist": {
+                "NodeKey": "senior-specialist", "ParentKey": "customer-unit", "NodeType": "پست",
+                "PostTitle": "مسئول ارشد ارتباط با مشتریان*",
+            },
+            "responsible": {
+                "NodeKey": "responsible", "ParentKey": "customer-unit", "NodeType": "پست",
+                "PostTitle": "ارشد امور مشتریان",
+            },
+            "customer-response": {
+                "NodeKey": "customer-response", "ParentKey": "responsible", "NodeType": "پست",
+                "PostTitle": "کارمند پاسخگو و پیگیری شکایت",
+            },
+            "ceo-post": {
+                "NodeKey": "ceo-post", "ParentKey": "root", "NodeType": "پست",
+                "PostTitle": "مدیرعامل",
+            },
+        }
+        occupants = {
+            "senior-specialist": [{"EmployeeCode": "LEAD", "JobGroupCode": "13"}],
+            "responsible": [
+                {"EmployeeCode": "RESP-1", "JobGroupCode": "8"},
+                {"EmployeeCode": "RESP-2", "JobGroupCode": "8"},
+            ],
+            "customer-response": [{"EmployeeCode": "STAFF", "JobGroupCode": "5"}],
+            "ceo-post": [{"EmployeeCode": "CEO", "JobGroupCode": "19"}],
+        }
+        by_post = {key: value for key, value in occupants.items()}
+        employees = {
+            code: [SimpleNamespace(name=name)]
+            for code, name in {
+                "LEAD": "Employee Lead",
+                "RESP-1": "Employee Responsible One",
+                "RESP-2": "Employee Responsible Two",
+                "STAFF": "Employee Staff",
+                "CEO": "Employee CEO",
+            }.items()
+        }
+        posts_by_unit = {
+            "customer-unit": ["chair", "senior-specialist", "responsible", "customer-response"],
+            "root": ["ceo-post"],
+        }
+        direct_posts = {
+            "customer-unit": ["chair", "senior-specialist", "responsible"],
+            "root": ["ceo-post"],
+        }
+
+        self.assertEqual(_post_responsibility_rank(nodes["senior-specialist"]["PostTitle"]), 2)
+        self.assertEqual(_post_responsibility_rank(nodes["responsible"]["PostTitle"]), 3)
+        self.assertEqual(_post_responsibility_rank("مدیر عامل"), 0)
+        self.assertEqual(_post_responsibility_rank("مدیرQHSE"), 0)
+        self.assertEqual(_post_responsibility_rank("صندوقدار"), 5)
+        self.assertIsNone(_post_responsibility_rank("معاونت مالی و اداری"))
+        manager, issue, interim = _resolve_ancestor_manager(
+            nodes["customer-response"], nodes, by_post, employees, "Employee Staff",
+            occupant=occupants["customer-response"][0], direct_posts_by_unit=direct_posts,
+            posts_by_unit=posts_by_unit,
+        )
+        self.assertEqual(manager, "Employee Lead")
+        self.assertIsNone(issue)
+        self.assertTrue(interim)
+
+        manager, issue, interim = _resolve_ancestor_manager(
+            nodes["responsible"], nodes, by_post, employees, "Employee Responsible One",
+            occupant=occupants["responsible"][0], direct_posts_by_unit=direct_posts,
+            posts_by_unit=posts_by_unit,
+        )
+        self.assertEqual(manager, "Employee Lead")
+        self.assertIsNone(issue)
+        self.assertTrue(interim)
+
+        manager, issue, interim = _resolve_ancestor_manager(
+            nodes["senior-specialist"], nodes, by_post, employees, "Employee Lead",
+            occupant=occupants["senior-specialist"][0], direct_posts_by_unit=direct_posts,
+            posts_by_unit=posts_by_unit,
+        )
+        self.assertEqual(manager, "Employee CEO")
+        self.assertIsNone(issue)
+        self.assertTrue(interim)
 
     def test_profile_mapping_defaults_fill_gaps_without_overwriting_custom_values(self):
         settings = frappe.get_single("Rahkaran Settings")
@@ -302,7 +393,7 @@ class TestOrganizationPersistence(FrappeTestCase):
 
         self.assertEqual([card["id"] for card in ordered], ["Employee A", "Employee Z"])
 
-    def test_unique_post_ancestor_is_marked_interim_after_ambiguous_positions(self):
+    def test_ordinary_employee_does_not_escalate_past_ambiguous_path_to_parent_unit(self):
         post = {"NodeKey": "employee-post", "ParentKey": "vacant-post"}
         nodes = {
             "vacant-post": {
@@ -336,11 +427,11 @@ class TestOrganizationPersistence(FrappeTestCase):
             post, nodes, occupants, employees, "Employee 3"
         )
 
-        self.assertEqual(manager, "Employee Manager")
-        self.assertIsNone(issue)
-        self.assertTrue(interim)
+        self.assertIsNone(manager)
+        self.assertTrue(issue)
+        self.assertFalse(interim)
 
-    def test_unit_manager_resolves_from_a_different_branch_of_parent_unit(self):
+    def test_ordinary_employee_does_not_use_parent_unit_sibling_post(self):
         nodes = {
             "organization-root": {
                 "NodeKey": "organization-root",
@@ -361,7 +452,7 @@ class TestOrganizationPersistence(FrappeTestCase):
                 "NodeKey": "post-unit-owner",
                 "ParentKey": "unit-parent",
                 "NodeType": "پست",
-                # Intentionally misleading: resolution must not inspect titles.
+                # This is not a same-unit manager; sibling titles are not used.
                 "PostTitle": "کارشناس",
             },
             "post-employee": {
@@ -388,8 +479,8 @@ class TestOrganizationPersistence(FrappeTestCase):
             direct_posts_by_unit=direct_posts,
         )
 
-        self.assertEqual(manager, "Employee Manager")
-        self.assertIsNone(issue)
+        self.assertIsNone(manager)
+        self.assertTrue(issue)
         self.assertFalse(interim)
 
     def test_root_unit_post_is_not_assigned_as_manager_for_sibling_units(self):
@@ -439,7 +530,7 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertTrue(issue)
         self.assertFalse(interim)
 
-    def test_root_unit_manager_is_not_used_after_vacancy_but_nonroot_escalation_is_kept(self):
+    def test_only_selected_unit_leader_can_escalate_after_vacancy(self):
         nodes = {
             "unit-top": {
                 "NodeKey": "unit-top",
@@ -517,9 +608,9 @@ class TestOrganizationPersistence(FrappeTestCase):
             },
         )
 
-        self.assertEqual(manager, "Employee Manager")
-        self.assertIsNone(issue)
-        self.assertTrue(interim)
+        self.assertIsNone(manager)
+        self.assertTrue(issue)
+        self.assertFalse(interim)
 
     def test_complete_sync_clears_root_interim_manager_without_losing_other_fields(self):
         def make_employee(code, name, reports_to=None, interim=0):

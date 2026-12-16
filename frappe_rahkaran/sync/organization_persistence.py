@@ -1321,6 +1321,7 @@ def sync_employee_organization(
         "employee_group_members_removed": 0,
         "employee_group_members_unchanged": 0,
         "reports_to_updated": 0,
+        "reports_to_unresolved": 0,
         "employee_cost_center_links_updated": 0,
         "department_cost_center_links_updated": 0,
         "employee_approvers_updated": 0,
@@ -1372,11 +1373,15 @@ def sync_employee_organization(
     for node in occupants:
         occupants_by_post.setdefault(node.get("ParentKey"), []).append(node)
     direct_posts_by_unit = {}
+    posts_by_unit = {}
     for node in nodes.values():
         if node.get("NodeType") == "پست":
             parent = nodes.get(node.get("ParentKey"))
             if parent and parent.get("NodeType") == "واحد":
                 direct_posts_by_unit.setdefault(parent["NodeKey"], []).append(node["NodeKey"])
+            unit_key = _nearest_unit_key(node, nodes)
+            if unit_key:
+                posts_by_unit.setdefault(unit_key, []).append(node["NodeKey"])
     candidates_by_code = {}
     for node in occupants:
         code = node.get("EmployeeCode")
@@ -1552,10 +1557,12 @@ def sync_employee_organization(
             occupants_by_post,
             employees_by_code,
             employee.name,
+            occupant=node,
             direct_posts_by_unit=direct_posts_by_unit,
+            posts_by_unit=posts_by_unit,
         )
         if manager_issue:
-            result["employees_organization_skipped"] += 1
+            result["reports_to_unresolved"] += 1
             result["issues"].append(
                 _issue(
                     "Employee",
@@ -1680,6 +1687,29 @@ def sync_employee_organization(
         current = (
             frappe.db.get_value("Employee", employee_name, current_fields, as_dict=True) or {}
         )
+        proposed_manager = values.get("reports_to")
+        existing_manager = current.get("reports_to")
+        if (
+            proposed_manager
+            and existing_manager
+            and proposed_manager != existing_manager
+            and not current.get("custom_rahkaran_interim_manager")
+        ):
+            # Unmarked links may be manager-maintained or previously established
+            # source links. Only integration-marked inferred links are rewritten
+            # automatically; manual and direct links require review.
+            values.pop("reports_to", None)
+            values.pop("custom_rahkaran_interim_manager", None)
+            result["issues"].append(
+                _issue(
+                    "Employee",
+                    "reports_to",
+                    code,
+                    row_name,
+                    "A non-integration-owned manager link was preserved for review.",
+                    personnel_code=code,
+                )
+            )
         if "payroll_cost_center" in values:
             expected_center = values["payroll_cost_center"]
             managed_center = bool(current.get("custom_rahkaran_managed_payroll_cost_center"))
@@ -2214,22 +2244,31 @@ def _resolve_ancestor_manager(
     employees_by_code,
     employee_name,
     *,
+    occupant=None,
     direct_posts_by_unit=None,
+    posts_by_unit=None,
 ):
-    """Resolve the nearest uniquely occupied structural supervisor.
+    """Resolve a manager using post responsibility and the real source tree.
 
-    Exact ancestor Posts can supply an explicitly marked escalation when a
-    closer Post is unresolved. A root-level manager discovered only through a
-    Unit sibling fallback is not assigned past an unresolved lower-level
-    position. Titles, grades, and row order never break a tie.
+    An occupied higher-responsibility ancestor Post wins. If that path is
+    vacant or ambiguous, a unique higher-responsibility occupant in the same
+    unit may act as its substitute. Only the selected unit leader can ascend
+    to parent Units to resolve their own manager. Group code breaks ties only
+    among occupants at the same PostTitle responsibility level.
     """
     if not post:
         return None, None, False
 
     direct_posts_by_unit = direct_posts_by_unit or {}
+    posts_by_unit = posts_by_unit or _posts_by_unit(nodes)
+    unit_key = _nearest_unit_key(post, nodes)
+    post_rank = _post_responsibility_rank(post.get("PostTitle"))
+    current_group = _group_code(occupant.get("JobGroupCode")) if occupant else None
     current_key = post.get("ParentKey")
     visited = {post.get("NodeKey")}
     unresolved = []
+
+    # First honor a structurally explicit supervisor in the same unit.
     while current_key:
         if current_key in visited:
             return None, "The source path for reports_to contains a cycle.", False
@@ -2237,88 +2276,373 @@ def _resolve_ancestor_manager(
         ancestor = nodes.get(current_key)
         if not ancestor:
             return None, "The source path for reports_to has a missing parent node.", False
-
-        candidate_posts = []
-        unit_level_candidate = False
         if ancestor.get("NodeType") == "پست":
-            candidate_posts = [current_key]
-        elif ancestor.get("NodeType") == "واحد":
-            # The root Unit is a container for sibling top-level Units and the
-            # organization-head Post. Its sole Post is not a reporting link for
-            # every employee in every sibling branch. Only resolve a unit-level
-            # manager below the root, where the parent chain establishes that
-            # the unit itself is in that manager's scope.
-            if not ancestor.get("ParentKey"):
-                issue = unresolved[0] if unresolved else _(
-                    "No unique manager is established on this Employee's source path "
-                    "before the organization root."
-                )
-                return None, issue, False
-            unit_posts = direct_posts_by_unit.get(current_key, [])
-            if len(unit_posts) > 1:
-                unresolved.append(
-                    _(
-                        "The nearest ancestor Unit has multiple direct Posts; "
-                        "its manager cannot be resolved from the source hierarchy."
-                    )
-                )
-            else:
-                candidate_posts = [key for key in unit_posts if key not in visited]
-                unit_level_candidate = bool(candidate_posts)
-
-        for candidate_post in candidate_posts:
-            manager_occupants = occupants_by_post.get(candidate_post, [])
+            manager_occupants = occupants_by_post.get(current_key, [])
             if not manager_occupants:
-                unresolved.append(
-                    _(
-                        "The nearest supervisor Post is vacant; the source path "
-                        "does not establish an occupied direct manager."
+                unresolved.append(_("The structural supervisor Post is vacant."))
+            else:
+                selected, ambiguous = _select_post_occupant(
+                    ancestor,
+                    manager_occupants,
+                    employees_by_code,
+                    employee_name,
+                    post_rank,
+                    current_group,
+                )
+                if selected:
+                    return selected, None, False
+                if ambiguous:
+                    unresolved.append(
+                        _("The structural supervisor Post has no unique eligible occupant.")
                     )
-                )
-                continue
-            if len(manager_occupants) != 1:
-                unresolved.append(
-                    _(
-                        "The nearest supervisor Post has multiple occupants; "
-                        "manager is ambiguous."
-                    )
-                )
-                continue
-            manager_code = manager_occupants[0].get("EmployeeCode")
-            if not isinstance(manager_code, str) or not manager_code.strip():
-                unresolved.append(
-                    _(
-                        "The nearest supervisor Post has an occupant without a "
-                        "textual EmployeeCode."
-                    )
-                )
-                continue
-            manager_matches = employees_by_code.get(manager_code.strip(), [])
-            if len(manager_matches) != 1:
-                unresolved.append(
-                    _("The nearest supervisor Post does not resolve to one Employee.")
-                )
-                continue
-            if manager_matches[0].name == employee_name:
-                # The employee may hold the unit's own direct Post. That is not
-                # a self-report; continue to the next valid ancestor instead.
-                continue
-            if (
-                unit_level_candidate
-                and unresolved
-                and not getattr(manager_matches[0], "reports_to", None)
-            ):
-                # Do not turn a vacant/ambiguous lower position into a direct
-                # report to the organization-head Post merely because it is the
-                # sole Post beneath an upper Unit. Such a link has no direct
-                # manager evidence and produces a misleading flat HRMS chart.
-                return None, unresolved[0], False
-            return manager_matches[0].name, None, bool(unresolved)
-
+            current_key = ancestor.get("ParentKey")
+            continue
+        if ancestor.get("NodeType") == "واحد":
+            break
         current_key = ancestor.get("ParentKey")
 
-    issue = unresolved[0] if unresolved else None
+    # A vacant or ambiguous direct manager can be substituted only from this
+    # exact unit. Move from the employee's nearest responsibility level toward
+    # more senior levels; do not jump to a parent unit for ordinary staff.
+    if unit_key and post_rank is not None:
+        unit_choice, unit_ambiguous = _select_unit_supervisor(
+            unit_key,
+            nodes,
+            posts_by_unit,
+            occupants_by_post,
+            employees_by_code,
+            employee_name,
+            post_rank,
+            current_group,
+        )
+        if unit_choice:
+            return unit_choice, None, True
+        if unit_ambiguous:
+            unresolved.append(
+                _("No unique higher-responsibility occupant could be selected in this unit.")
+            )
+
+    # Only the uniquely selected unit leader/substitute may resolve upward.
+    if unit_key and occupant and _is_selected_unit_leader(
+        unit_key, nodes, posts_by_unit, occupants_by_post, employees_by_code, employee_name
+    ):
+        upper_unit_key = _parent_unit_key(unit_key, nodes)
+        while upper_unit_key:
+            if upper_unit_key in visited:
+                return None, _("The source path for reports_to contains a cycle."), False
+            visited.add(upper_unit_key)
+            candidate, ambiguous = _unit_leader(
+                upper_unit_key, nodes, posts_by_unit, occupants_by_post, employees_by_code,
+                employee_name,
+            )
+            if candidate:
+                candidate_rank = _post_responsibility_rank(candidate[1].get("PostTitle"))
+                candidate_group = _group_code(candidate[2].get("JobGroupCode"))
+                if _is_more_responsible(candidate_rank, candidate_group, post_rank, current_group):
+                    return candidate[0], None, True
+            if ambiguous:
+                unresolved.append(_("The parent Unit has multiple equally ranked leaders."))
+            upper_unit_key = _parent_unit_key(upper_unit_key, nodes)
+
+    issue = unresolved[0] if unresolved else _(
+        "No verified higher-responsibility manager was found in the employee's unit or "
+        "eligible parent-unit path."
+    )
     return None, issue, False
+
+
+_POST_RESPONSIBILITY_ROLES = (
+    ("کارشناس مسئول", 2),
+    ("مسئول ارشد", 2),
+    ("مدیرعامل", 0),
+    ("مدیر عامل", 0),
+    ("مدیر", 0),
+    ("رئیس", 1),
+    ("مسئول", 3),
+    ("ارشد", 3),
+    ("کارشناس", 4),
+    ("کاردان", 5),
+    ("تکنسین", 5),
+    ("اپراتور", 5),
+    ("کارمند", 5),
+    ("کارگر", 5),
+)
+
+
+def _post_responsibility_rank(value):
+    title = _node_text(value)
+    if not title:
+        return None
+    # Some workbook exports append a role after " - "; the live report uses
+    # descriptive PostTitle values whose leading words encode the role.
+    normalized = title.replace("–", "-").replace("—", "-").strip()
+    role = normalized.rsplit("-", 1)[-1].strip()
+    for label, rank in _POST_RESPONSIBILITY_ROLES:
+        if _post_title_starts_with_role(role, label):
+            return rank
+    # Live OrganizationalPostJobs PostTitle starts with responsibility terms.
+    for label, rank in _POST_RESPONSIBILITY_ROLES:
+        if _post_title_starts_with_role(normalized, label):
+            return rank
+    # Explicit executive/support titles are retained as reportee-level roles.
+    # Titles with unresolved leadership signals are left unranked instead of
+    # being promoted or assigned to an upper unit by guesswork.
+    unresolved_leadership_prefixes = (
+        "معاون",
+        "سرپرست",
+        "عضو هیئت مدیره",
+        "دستیار",
+        "منشی",
+        "مدیر",
+        "رئیس",
+        "مسئول",
+        "کارشناس",
+        "کاردان",
+    )
+    if normalized.startswith(unresolved_leadership_prefixes):
+        return None
+    return 5
+
+
+def _post_title_starts_with_role(title, role):
+    if title == role:
+        return True
+    if not title.startswith(role):
+        return False
+    remainder = title[len(role) :]
+    return bool(
+        remainder
+        and (
+            remainder[0].isspace()
+            or remainder[0] in "*(*"
+            or (remainder[0].isascii() and remainder[0].isalpha())
+        )
+    )
+
+
+def _group_code(value):
+    value = _source_label(value)
+    if not value:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_more_responsible(candidate_rank, candidate_group, employee_rank, employee_group):
+    if candidate_rank is None or employee_rank is None:
+        return False
+    if candidate_rank < employee_rank:
+        return True
+    return (
+        candidate_rank == employee_rank
+        and candidate_group is not None
+        and employee_group is not None
+        and candidate_group > employee_group
+    )
+
+
+def _nearest_unit_key(node, nodes):
+    current = node
+    seen = set()
+    while current:
+        key = current.get("NodeKey")
+        if not key or key in seen:
+            return None
+        seen.add(key)
+        if current.get("NodeType") == "واحد":
+            return key
+        parent_key = current.get("ParentKey")
+        current = nodes.get(parent_key) if parent_key else None
+    return None
+
+
+def _posts_by_unit(nodes):
+    result = {}
+    for node in nodes.values():
+        if node.get("NodeType") == "پست":
+            unit_key = _nearest_unit_key(node, nodes)
+            if unit_key:
+                result.setdefault(unit_key, []).append(node["NodeKey"])
+    return result
+
+
+def _parent_unit_key(unit_key, nodes):
+    current = nodes.get(unit_key)
+    seen = {unit_key}
+    while current and current.get("ParentKey"):
+        key = current.get("ParentKey")
+        if key in seen:
+            return None
+        seen.add(key)
+        parent = nodes.get(key)
+        if not parent:
+            return None
+        if parent.get("NodeType") == "واحد":
+            return key
+        current = parent
+    return None
+
+
+def _post_employee_candidates(post, occupants_by_post, employees_by_code, employee_name):
+    candidates = []
+    for source_occupant in occupants_by_post.get(post.get("NodeKey"), []):
+        code = _node_text(source_occupant.get("EmployeeCode"))
+        matches = employees_by_code.get(code, []) if code else []
+        if len(matches) != 1 or matches[0].name == employee_name:
+            continue
+        candidates.append((matches[0].name, post, source_occupant))
+    return candidates
+
+
+def _select_post_occupant(
+    post, source_occupants, employees_by_code, employee_name, employee_rank, employee_group
+):
+    candidates = []
+    for source_occupant in source_occupants:
+        code = _node_text(source_occupant.get("EmployeeCode"))
+        matches = employees_by_code.get(code, []) if code else []
+        if len(matches) != 1 or matches[0].name == employee_name:
+            continue
+        rank = _post_responsibility_rank(post.get("PostTitle"))
+        if employee_rank is None or rank is None:
+            # A unique occupant on the actual ancestor Post is explicit source
+            # evidence; unknown labels are never used for substitute ranking.
+            candidates.append((matches[0].name, post, source_occupant, None))
+        elif _is_more_responsible(
+            rank, _group_code(source_occupant.get("JobGroupCode")), employee_rank, employee_group
+        ):
+            candidates.append((matches[0].name, post, source_occupant, rank))
+    if len(candidates) == 1:
+        return candidates[0][0], False
+    if len(candidates) > 1:
+        selected = _unique_highest_group(candidates)
+        return (selected[0], False) if selected else (None, True)
+    return None, bool(source_occupants)
+
+
+def _unique_highest_group(candidates):
+    groups = [candidate[2].get("JobGroupCode") for candidate in candidates]
+    parsed = [_group_code(group) for group in groups]
+    if any(group is None for group in parsed):
+        return None
+    highest = max(parsed)
+    matches = [
+        candidate
+        for candidate, group in zip(candidates, parsed, strict=True)
+        if group == highest
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _select_unit_supervisor(
+    unit_key,
+    nodes,
+    posts_by_unit,
+    occupants_by_post,
+    employees_by_code,
+    employee_name,
+    employee_rank,
+    employee_group,
+):
+    ranked = {}
+    ambiguous = False
+    for post_key in posts_by_unit.get(unit_key, []):
+        post = nodes[post_key]
+        rank = _post_responsibility_rank(post.get("PostTitle"))
+        if rank is None:
+            continue
+        for candidate in _post_employee_candidates(
+            post, occupants_by_post, employees_by_code, employee_name
+        ):
+            group = _group_code(candidate[2].get("JobGroupCode"))
+            if _is_more_responsible(rank, group, employee_rank, employee_group):
+                ranked.setdefault(rank, []).append(candidate)
+    for rank in sorted(ranked, reverse=True):
+        candidates = ranked[rank]
+        if len(candidates) == 1:
+            return candidates[0][0], ambiguous
+        selected = _unique_highest_group(candidates)
+        if selected:
+            return selected[0], ambiguous
+        ambiguous = True
+    return None, ambiguous
+
+
+def _unit_leader(
+    unit_key,
+    nodes,
+    posts_by_unit,
+    occupants_by_post,
+    employees_by_code,
+    exclude_name=None,
+):
+    candidates_by_employee = {}
+    for post_key in posts_by_unit.get(unit_key, []):
+        post = nodes[post_key]
+        rank = _post_responsibility_rank(post.get("PostTitle"))
+        # A manager/substitute must have an explicitly managerial responsibility
+        # level. Individual contributors are never escalated to parent units.
+        if rank is None or rank > 3:
+            continue
+        for candidate in _post_employee_candidates(
+            post, occupants_by_post, employees_by_code, exclude_name
+        ):
+            old = candidates_by_employee.get(candidate[0])
+            candidate_rank = _post_responsibility_rank(candidate[1].get("PostTitle"))
+            old_rank = _post_responsibility_rank(old[1].get("PostTitle")) if old else None
+            if old is None or candidate_rank < old_rank:
+                candidates_by_employee[candidate[0]] = candidate
+    candidates = list(candidates_by_employee.values())
+    if not candidates:
+        return None, False
+    best_rank = min(
+        _post_responsibility_rank(candidate[1].get("PostTitle")) for candidate in candidates
+    )
+    best = [
+        candidate
+        for candidate in candidates
+        if _post_responsibility_rank(candidate[1].get("PostTitle")) == best_rank
+    ]
+    if len(best) == 1:
+        return best[0], False
+    selected = _unique_highest_group(best)
+    return (selected, False) if selected else (None, True)
+
+
+def _is_selected_unit_leader(
+    unit_key, nodes, posts_by_unit, occupants_by_post, employees_by_code, employee_name
+):
+    # Include the target employee while evaluating leadership; the helper's
+    # candidate builder excludes one employee only when explicitly requested.
+    candidates_by_employee = {}
+    for post_key in posts_by_unit.get(unit_key, []):
+        post = nodes[post_key]
+        rank = _post_responsibility_rank(post.get("PostTitle"))
+        if rank is None or rank > 3:
+            continue
+        for source_occupant in occupants_by_post.get(post_key, []):
+            code = _node_text(source_occupant.get("EmployeeCode"))
+            matches = employees_by_code.get(code, []) if code else []
+            if len(matches) == 1:
+                candidate = (matches[0].name, post, source_occupant)
+                old = candidates_by_employee.get(matches[0].name)
+                if old is None or rank < _post_responsibility_rank(old[1].get("PostTitle")):
+                    candidates_by_employee[matches[0].name] = candidate
+    candidates = list(candidates_by_employee.values())
+    if not candidates:
+        return False
+    best_rank = min(
+        _post_responsibility_rank(candidate[1].get("PostTitle")) for candidate in candidates
+    )
+    best = [
+        candidate
+        for candidate in candidates
+        if _post_responsibility_rank(candidate[1].get("PostTitle")) == best_rank
+    ]
+    selected = best[0] if len(best) == 1 else _unique_highest_group(best)
+    return bool(selected and selected[0] == employee_name)
 
 
 def _sync_employee_group_memberships(
