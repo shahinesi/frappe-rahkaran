@@ -185,9 +185,17 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             "employment_type": "Full Time",
         }
         issues = []
+        original_get_all = frappe.get_all
+
+        def find_designations(doctype, *args, **kwargs):
+            if doctype == "Designation" and kwargs.get("filters") == {
+                "designation_name": "Ambiguous Employee Report Title"
+            }:
+                return ["Designation A", "Designation B"]
+            return original_get_all(doctype, *args, **kwargs)
+
         with patch(
-            "frappe_rahkaran.sync.service.frappe.get_all",
-            return_value=["Designation A", "Designation B"],
+            "frappe_rahkaran.sync.service.frappe.get_all", side_effect=find_designations
         ):
             result = _employee_values(
                 values,
