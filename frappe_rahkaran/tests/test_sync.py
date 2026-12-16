@@ -176,6 +176,83 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             )
         self.assertNotIn("designation", result)
 
+    def test_unmatched_employee_report_designation_issue_does_not_block_other_values(self):
+        values = {
+            "employee_number": "E-124",
+            "full_name": "Test Employee",
+            "designation_id": "UNSYNCED-JOB",
+            "designation_name": "Ambiguous Employee Report Title",
+            "employment_type": "Full Time",
+        }
+        issues = []
+        with patch(
+            "frappe_rahkaran.sync.service.frappe.get_all",
+            return_value=["Designation A", "Designation B"],
+        ):
+            result = _employee_values(
+                values,
+                self.settings,
+                "Active",
+                organization={"designation_employee_codes": set()},
+                designation_issues=issues,
+            )
+
+        self.assertEqual(result["first_name"], "Test Employee")
+        self.assertEqual(result["employee_number"], "E-124")
+        self.assertEqual(result["employment_type"], "Full Time")
+        self.assertNotIn("designation", result)
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["source_value"], "Ambiguous Employee Report Title")
+
+    def test_ambiguous_employee_report_designation_does_not_block_employee_or_user_sync(self):
+        section = json.loads(json.dumps(self.section))
+        section["columns"].extend(
+            [
+                {"name": "designationId", "label": "Designation ID"},
+                {"name": "designationName", "label": "Designation"},
+            ]
+        )
+        section["rows"][0]["designationId"] = "UNSYNCED-JOB"
+        section["rows"][0]["designationName"] = "Ambiguous Employee Report Title"
+        mapping = json.loads(self.settings.employee_field_mapping)
+        mapping["designation_id"] = "designationId"
+        mapping["designation_name"] = "designationName"
+        self.settings.employee_field_mapping = json.dumps(mapping)
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+            "designation_employee_codes": set(),
+        }
+        original_get_all = frappe.get_all
+
+        def find_designations(doctype, *args, **kwargs):
+            if doctype == "Designation" and kwargs.get("filters") == {
+                "designation_name": "Ambiguous Employee Report Title"
+            }:
+                return ["Designation A", "Designation B"]
+            return original_get_all(doctype, *args, **kwargs)
+
+        with patch(
+            "frappe_rahkaran.sync.service.frappe.get_all", side_effect=find_designations
+        ):
+            result, _, _ = _sync_employees(self.settings, section, organization, False)
+
+        employee_name = frappe.db.get_value(
+            "Employee", {"custom_rahkaran_employee_id": self.external_id}, "name"
+        )
+        user_name = frappe.db.get_value("User", {"username": self.national_id}, "name")
+        self.assertTrue(employee_name)
+        self.assertEqual(frappe.db.get_value("Employee", employee_name, "user_id"), user_name)
+        self.assertEqual(frappe.db.get_value("User", user_name, "enabled"), 1)
+        self.assertEqual(result["employees_created"], 1)
+        self.assertEqual(result["users_created"], 1)
+        issue = next(item for item in result["item_errors"] if item["field"] == "designation")
+        self.assertEqual(issue["stage"], "Designation Mapping")
+        self.assertEqual(issue["severity"], "Warning")
+        self.assertEqual(issue["result"], "Partial")
+
     def test_run_sync_logs_dry_run_and_separate_employee_user_counts(self):
         result = self._run_sync_with_employee_counts(dry_run=True)
         log = frappe.get_doc("Rahkaran Sync Log", result["log"])

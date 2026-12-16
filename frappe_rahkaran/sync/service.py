@@ -797,7 +797,9 @@ def _status(value, active, inactive):
     return None
 
 
-def _employee_values(values, settings, status, dry_run=False, organization=None):
+def _employee_values(
+    values, settings, status, dry_run=False, organization=None, designation_issues=None
+):
     first_name = values.get("first_name")
     if not first_name and values.get("full_name"):
         # Keep the whole name when the report does not supply explicit name parts.
@@ -865,10 +867,13 @@ def _employee_values(values, settings, status, dry_run=False, organization=None)
                 )
                 if external_id in planned:
                     linked_name = f"DRY-RUN-{doctype}"
-            if not linked_name:
+            if linked_name:
+                data[fieldname] = linked_name
+                continue
+            if fieldname != "designation":
                 frappe.throw(_("Mapped {0} identifier has not been synchronized.").format(doctype))
-            data[fieldname] = linked_name
-        elif title:
+
+        if title:
             names = frappe.get_all(doctype, filters={title_field: title}, pluck="name", limit=2)
             if not names and dry_run and organization:
                 planned_rows = (
@@ -879,8 +884,25 @@ def _employee_values(values, settings, status, dry_run=False, organization=None)
                 if planned_rows:
                     names = [f"DRY-RUN-{doctype}"]
             if len(names) != 1:
+                if fieldname == "designation" and designation_issues is not None:
+                    designation_issues.append(
+                        {
+                            "reason": _("Mapped {0} name is missing or ambiguous.").format(
+                                doctype
+                            ),
+                            "source_value": title,
+                        }
+                    )
+                    continue
                 frappe.throw(_("Mapped {0} name is missing or ambiguous.").format(doctype))
             data[fieldname] = names[0]
+        elif fieldname == "designation" and designation_issues is not None:
+            designation_issues.append(
+                {
+                    "reason": _("Mapped {0} name is missing or ambiguous.").format(doctype),
+                    "source_value": title,
+                }
+            )
 
     employment_type = values.get("employment_type")
     if employment_type and not frappe.db.exists("Employment Type", employment_type):
@@ -1405,9 +1427,15 @@ def _sync_employees(settings, section, organization, dry_run):
                 ),
             )
             warnings.add(_("Some Employee Designations could not be resolved."))
+        designation_mapping_issues = []
         try:
             data = _employee_values(
-                values, settings, values["status"], dry_run=dry_run, organization=organization
+                values,
+                settings,
+                values["status"],
+                dry_run=dry_run,
+                organization=organization,
+                designation_issues=designation_mapping_issues,
             )
         except Exception as exc:
             _upsert_pending_employee_user(values, settings, dry_run, counts)
@@ -1424,6 +1452,23 @@ def _sync_employees(settings, section, organization, dry_run):
                 action="Review required Employee fields and mapping, then rerun synchronization.",
             )
             continue
+        for mapping_issue in designation_mapping_issues:
+            _record_employee_issue(
+                item_errors,
+                values,
+                source="Employee Report",
+                stage="Designation Mapping",
+                field="designation",
+                reason=mapping_issue["reason"],
+                source_value=mapping_issue.get("source_value"),
+                severity="Warning",
+                result="Partial",
+                action=(
+                    "Resolve the Employee Report Designation title or its mapping, "
+                    "then rerun synchronization."
+                ),
+            )
+            warnings.add(_("Some Employee Designations could not be resolved."))
         existing_name = _find_one("Employee", {EMPLOYEE_EXTERNAL_ID: employee_id}, "Employee")
         if not existing_name and not data.get("date_of_joining"):
             _upsert_pending_employee_user(values, settings, dry_run, counts)

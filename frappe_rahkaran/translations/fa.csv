@@ -341,6 +341,7 @@
 "Mapped {0} is not a valid report date.","مقدار نگاشت‌شده {0} تاریخ معتبر گزارش نیست.",""
 "Mapped {0} identifier has not been synchronized.","شناسه نگاشت‌شده {0} همگام‌سازی نشده است.",""
 "Mapped {0} name is missing or ambiguous.","نام نگاشت‌شده {0} موجود نیست یا یکتا نیست.",""
+"Resolve the Employee Report Designation title or its mapping, then rerun synchronization.","عنوان شغلی گزارش کارکنان یا نگاشت آن را اصلاح کنید و همگام‌سازی را دوباره اجرا کنید.",""
 "Mapped Employment Type does not exist.","نوع استخدام نگاشت‌شده وجود ندارد.",""
 "The configured email domain is invalid.","دامنه ایمیل تنظیم‌شده نامعتبر است.",""
 "Conflicting manager IDs were mapped for one Employee.","برای یک کارمند شناسه‌های متعارض مدیر نگاشت شده‌اند.",""
