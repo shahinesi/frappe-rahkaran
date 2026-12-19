@@ -205,6 +205,7 @@ function poll_sync_job(frm, job_id, dry_run, started_at = Date.now()) {
 	}
 	frappe.call({
 		method: "frappe_rahkaran.api.get_sync_job_status",
+		type: "GET",
 		args: { job_id },
 		callback(response) {
 			const job = response.message;
