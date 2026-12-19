@@ -324,7 +324,7 @@ def _release_abandoned_sync_lock(job):
 	)
 
 
-@frappe.whitelist(methods=["GET"])
+@frappe.whitelist(methods=["GET", "POST"])
 def get_sync_job_status(job_id):
 	_require_manager()
 	if job_id != SYNC_JOB_ID:
