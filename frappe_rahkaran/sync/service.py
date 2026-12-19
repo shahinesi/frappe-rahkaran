@@ -45,6 +45,7 @@ EMPLOYEE_FIELDS = {
     "designation_name",
     "manager_id",
 }
+SYNC_LOCK_KEY = "frappe_rahkaran:employee_sync"
 ORGANIZATION_FIELDS = {
     "department_id",
     "department_name",
@@ -2208,12 +2209,12 @@ def _organization_snapshot_is_complete(settings, section, graph):
     )
 
 
-def run_sync(dry_run=False, retry_of=None):
+def run_sync(dry_run=False, retry_of=None, lock_token=None):
     """Run one manual or scheduled sync while preventing parallel executions."""
     started_clock = time.monotonic()
     settings = frappe.get_single("Rahkaran Settings")
-    lock = frappe.cache().lock("frappe_rahkaran:employee_sync", timeout=3600, blocking_timeout=0)
-    if not lock.acquire(blocking=False):
+    lock = frappe.cache().lock(SYNC_LOCK_KEY, timeout=3600, blocking_timeout=0)
+    if not lock.acquire(blocking=False, token=lock_token):
         frappe.throw(_("A Rahkaran synchronization is already running."))
 
     log = None

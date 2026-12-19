@@ -1,10 +1,17 @@
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from frappe.tests.utils import FrappeTestCase
 
-from frappe_rahkaran.api import _plain_error_text
+from frappe_rahkaran.api import (
+	SYNC_JOB_ID,
+	SYNC_JOB_TIMEOUT,
+	_plain_error_text,
+	_release_abandoned_sync_lock,
+	get_sync_job_status,
+	sync,
+)
 from frappe_rahkaran.auth.crypto import encrypt_password
 from frappe_rahkaran.auth.session_login import login
 from frappe_rahkaran.client import http_client
@@ -246,4 +253,76 @@ class TestRahkaranAPI(FrappeTestCase):
 		self.assertEqual(
 			_plain_error_text("<p><strong>خطا</strong></p><script>leak()</script>"), "خطا"
 		)
+
+	@patch("frappe_rahkaran.api.frappe.generate_hash", return_value="safe-lock-token")
+	@patch("frappe_rahkaran.api.enqueue")
+	@patch("frappe_rahkaran.api._require_manager")
+	def test_sync_queues_long_background_job(self, require_manager, enqueue, generate_hash):
+		result = sync(dry_run=1)
+
+		self.assertEqual(
+			result,
+			{"ok": True, "status": "Queued", "job_id": SYNC_JOB_ID, "dry_run": True},
+		)
+		enqueue.assert_called_once_with(
+			ANY,
+			queue="long",
+			timeout=SYNC_JOB_TIMEOUT,
+			job_id=SYNC_JOB_ID,
+			deduplicate=True,
+			enqueue_after_commit=True,
+			dry_run=True,
+			lock_token="safe-lock-token",
+		)
+
+	@patch("frappe_rahkaran.api._require_manager")
+	@patch("frappe_rahkaran.api.get_job")
+	def test_sync_status_returns_background_job_result(self, get_job, require_manager):
+		job = Mock()
+		job.get_status.return_value = "finished"
+		job.return_value.return_value = {"ok": True, "records_read": 872}
+		get_job.return_value = job
+
+		with patch("frappe_rahkaran.api._release_abandoned_sync_lock", return_value=False):
+			result = get_sync_job_status(SYNC_JOB_ID)
+
+		self.assertEqual(
+			result,
+			{"status": "Finished", "result": {"ok": True, "records_read": 872}},
+		)
+
+	@patch("frappe_rahkaran.api.frappe.get_all", return_value=[])
+	@patch("frappe_rahkaran.api.frappe.cache")
+	def test_abandoned_sync_releases_only_its_lock_token(self, cache):
+		job = SimpleNamespace(kwargs={"kwargs": {"lock_token": "job-token"}})
+		cache.return_value.eval.return_value = 1
+
+		self.assertTrue(_release_abandoned_sync_lock(job))
+		cache.return_value.eval.assert_called_once()
+		self.assertEqual(cache.return_value.eval.call_args.args[-1], "job-token")
+
+	@patch("frappe_rahkaran.api.frappe.get_all", return_value=["active-log"])
+	@patch("frappe_rahkaran.api.frappe.cache")
+	def test_abandoned_sync_does_not_release_while_sync_log_is_running(self, cache):
+		job = SimpleNamespace(kwargs={"kwargs": {"lock_token": "job-token"}})
+
+		self.assertFalse(_release_abandoned_sync_lock(job))
+		cache.return_value.eval.assert_not_called()
+
+	@patch("frappe_rahkaran.api.enqueue")
+	@patch("frappe_rahkaran.api.get_job")
+	@patch("frappe_rahkaran.api._require_manager")
+	def test_sync_reuses_an_active_job_and_its_mode(self, require_manager, get_job, enqueue):
+		job = Mock()
+		job.get_status.return_value = "started"
+		job.kwargs = {"kwargs": {"dry_run": True}}
+		get_job.return_value = job
+
+		result = sync(dry_run=0)
+
+		self.assertEqual(
+			result,
+			{"ok": True, "status": "Started", "job_id": SYNC_JOB_ID, "dry_run": True},
+		)
+		enqueue.assert_not_called()
 

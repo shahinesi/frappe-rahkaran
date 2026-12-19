@@ -177,31 +177,87 @@ function run_sync(frm, dry_run) {
 		callback(response) {
 			const result = response.message;
 			if (!result) return;
-			const status = result.status || (result.ok ? "Success" : "Failed");
-			const warnings = Array.isArray(result.warnings) ? result.warnings : [];
-			const summary = __("Read {0}; Employees created {1}, updated {2}; Users created {3}, updated {4}, failed {5}.", [
-				result.records_read || 0,
-				result.employees_created || 0,
-				result.employees_updated || 0,
-				result.users_created || 0,
-				result.users_updated || 0,
-				result.users_failed || 0,
-			]);
-			const warning_list = warnings.length
-				? `<p>${escape_text(__("Warnings"))}</p><ul>${warnings.map((warning) => `<li>${escape_text(warning)}</li>`).join("")}</ul>`
-				: "";
+			if (!result.ok || !result.job_id) {
+				frappe.msgprint({
+					title: __("Operation Failed"),
+					indicator: "red",
+					message: safe_message(result.error || __("Could not queue the synchronization.")),
+				});
+				return;
+			}
+			frappe.show_alert({
+				message: __("Synchronization is running in the background. This page will show the result when it finishes."),
+				indicator: "blue",
+			}, 8);
+			poll_sync_job(frm, result.job_id, dry_run);
+		},
+	});
+}
+
+function poll_sync_job(frm, job_id, dry_run, started_at = Date.now()) {
+	if (Date.now() - started_at > 3_630_000) {
+		frappe.msgprint({
+			title: __("Synchronization Still Running"),
+			indicator: "orange",
+			message: __("The background task is taking longer than expected. Check the Rahkaran Sync Log."),
+		});
+		return;
+	}
+	frappe.call({
+		method: "frappe_rahkaran.api.get_sync_job_status",
+		args: { job_id },
+		callback(response) {
+			const job = response.message;
+			if (!job) {
+				window.setTimeout(() => poll_sync_job(frm, job_id, dry_run, started_at), 5000);
+				return;
+			}
+			if (["Queued", "Started"].includes(job.status)) {
+				window.setTimeout(() => poll_sync_job(frm, job_id, dry_run, started_at), 5000);
+				return;
+			}
+			if (job.status === "Finished" && job.result) {
+				show_sync_result(frm, job.result, dry_run);
+				frm.reload_doc();
+				return;
+			}
 			frappe.msgprint({
-				title: dry_run ? __("Dry Run Result") : __("Synchronization Result"),
-				indicator: ["Success", "No Changes", "Dry Run"].includes(status)
-					? "green"
-					: status === "Partial Success" ? "orange" : "red",
-				message: `<p>${escape_text(__("Status: {0}", [__(status)]))}</p><p>${escape_text(summary)}</p><p>${escape_text(__("Users with duplicate source mobile: {0}", [result.users_mobile_conflicts || 0]))}</p>${warning_list}${result.error ? `<p>${safe_message(result.error)}</p>` : ""}`,
-				primary_action: result.log ? {
-					label: __("View Sync Log"),
-					action: () => frappe.set_route("Form", "Rahkaran Sync Log", result.log),
-				} : undefined,
+				title: __("Synchronization Failed"),
+				indicator: "red",
+				message: safe_message(job.error || __("The background task ended without a synchronization result.")),
 			});
 			frm.reload_doc();
 		},
+		error() {
+			window.setTimeout(() => poll_sync_job(frm, job_id, dry_run, started_at), 5000);
+		},
 	});
+}
+
+function show_sync_result(frm, result, dry_run) {
+	const status = result.status || (result.ok ? "Success" : "Failed");
+	const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+	const summary = __("Read {0}; Employees created {1}, updated {2}; Users created {3}, updated {4}, failed {5}.", [
+		result.records_read || 0,
+		result.employees_created || 0,
+		result.employees_updated || 0,
+		result.users_created || 0,
+		result.users_updated || 0,
+		result.users_failed || 0,
+	]);
+	const warning_list = warnings.length
+		? `<p>${escape_text(__("Warnings"))}</p><ul>${warnings.map((warning) => `<li>${escape_text(warning)}</li>`).join("")}</ul>`
+		: "";
+	frappe.msgprint({
+		title: dry_run ? __("Dry Run Result") : __("Synchronization Result"),
+		indicator: ["Success", "No Changes", "Dry Run"].includes(status)
+			? "green"
+			: status === "Partial Success" ? "orange" : "red",
+		message: `<p>${escape_text(__("Status: {0}", [__(status)]))}</p><p>${escape_text(summary)}</p><p>${escape_text(__("Users with duplicate source mobile: {0}", [result.users_mobile_conflicts || 0]))}</p>${warning_list}${result.error ? `<p>${safe_message(result.error)}</p>` : ""}`,
+		primary_action: result.log ? {
+			label: __("View Sync Log"),
+			action: () => frappe.set_route("Form", "Rahkaran Sync Log", result.log),
+		} : undefined,
+	});
+	frm.reload_doc();
 }

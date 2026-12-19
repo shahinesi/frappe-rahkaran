@@ -4,6 +4,7 @@ from html.parser import HTMLParser
 import frappe
 from frappe import _
 from frappe.utils import cint, now_datetime
+from frappe.utils.background_jobs import enqueue, get_job
 
 from frappe_rahkaran.auth.session_manager import get_session, invalidate
 from frappe_rahkaran.client.exceptions import AuthenticationError, ConnectionError, RahkaranError
@@ -11,9 +12,15 @@ from frappe_rahkaran.rahkaran.doctype.rahkaran_settings.rahkaran_settings import
 	reconcile_schedule,
 )
 from frappe_rahkaran.reporting.report_client import inspect_report
-from frappe_rahkaran.sync.service import run_sync
+from frappe_rahkaran.sync.service import SYNC_LOCK_KEY, run_sync
 
 ORGANIZATION_NODE_DOCTYPE = "Rahkaran Organization Node"
+SYNC_JOB_ID = "frappe_rahkaran_sync"
+SYNC_JOB_TIMEOUT = 3600
+SYNC_LOCK_RELEASE_SCRIPT = (
+	"if redis.call('get', KEYS[1]) == ARGV[1] then "
+	"return redis.call('del', KEYS[1]) else return 0 end"
+)
 
 
 class _PlainTextErrorParser(HTMLParser):
@@ -266,7 +273,82 @@ def inspect_organization_report():
 @frappe.whitelist(methods=["POST"])
 def sync(dry_run=0):
 	_require_manager()
-	return run_sync(dry_run=bool(cint(dry_run)))
+	dry_run = bool(cint(dry_run))
+	previous_job = get_job(SYNC_JOB_ID)
+	if previous_job:
+		_previous_status = previous_job.get_status(refresh=True)
+		_previous_status = getattr(_previous_status, "value", _previous_status)
+		if _previous_status in {"queued", "started"}:
+			queue_args = getattr(previous_job, "kwargs", {}) or {}
+			job_kwargs = queue_args.get("kwargs", {}) if isinstance(queue_args, dict) else {}
+			active_dry_run = (
+				bool(job_kwargs.get("dry_run")) if isinstance(job_kwargs, dict) else False
+			)
+			return {
+				"ok": True,
+				"status": "Started" if _previous_status == "started" else "Queued",
+				"job_id": SYNC_JOB_ID,
+				"dry_run": active_dry_run,
+			}
+		if _previous_status in {"failed", "finished", "stopped", "canceled"}:
+			_release_abandoned_sync_lock(previous_job)
+	lock_token = frappe.generate_hash(length=32)
+	enqueue(
+		_run_sync_background,
+		queue="long",
+		timeout=SYNC_JOB_TIMEOUT,
+		job_id=SYNC_JOB_ID,
+		deduplicate=True,
+		enqueue_after_commit=True,
+		dry_run=dry_run,
+		lock_token=lock_token,
+	)
+	return {"ok": True, "status": "Queued", "job_id": SYNC_JOB_ID, "dry_run": dry_run}
+
+
+def _run_sync_background(dry_run=False, retry_of=None, lock_token=None):
+	return run_sync(dry_run=bool(dry_run), retry_of=retry_of, lock_token=lock_token)
+
+
+def _release_abandoned_sync_lock(job):
+	"""Release only the failed sync job's own lock after that job is terminal."""
+	queue_args = getattr(job, "kwargs", {}) or {}
+	job_kwargs = queue_args.get("kwargs", {}) if isinstance(queue_args, dict) else {}
+	lock_token = job_kwargs.get("lock_token") if isinstance(job_kwargs, dict) else None
+	if not lock_token:
+		return False
+	if frappe.get_all("Rahkaran Sync Log", filters={"status": "Running"}, pluck="name", limit=1):
+		return False
+	return bool(
+		frappe.cache().eval(SYNC_LOCK_RELEASE_SCRIPT, 1, SYNC_LOCK_KEY, lock_token)
+	)
+
+
+@frappe.whitelist(methods=["GET"])
+def get_sync_job_status(job_id):
+	_require_manager()
+	if job_id != SYNC_JOB_ID:
+		frappe.throw(_("Invalid Rahkaran synchronization job."))
+
+	job = get_job(job_id)
+	if not job:
+		return {"status": "Missing"}
+
+	status = job.get_status(refresh=True)
+	status = getattr(status, "value", status)
+	if status == "finished":
+		_release_abandoned_sync_lock(job)
+		return {"status": "Finished", "result": job.return_value(refresh=True)}
+	if status in {"failed", "stopped", "canceled"}:
+		_release_abandoned_sync_lock(job)
+		return {
+			"status": "Failed",
+			"error": _(
+				"The background synchronization stopped unexpectedly. "
+				"Check the Sync Log and try again."
+			),
+		}
+	return {"status": "Started" if status == "started" else "Queued"}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -275,7 +357,26 @@ def retry_failed_sync(log_name, dry_run=0):
 	log = frappe.get_doc("Rahkaran Sync Log", log_name)
 	if log.status != "Failed":
 		frappe.throw(_("Only a failed synchronization can be retried."))
-	return run_sync(dry_run=bool(cint(dry_run)), retry_of=log.name)
+	dry_run = bool(cint(dry_run))
+	previous_job = get_job(SYNC_JOB_ID)
+	if previous_job:
+		_previous_status = previous_job.get_status(refresh=True)
+		_previous_status = getattr(_previous_status, "value", _previous_status)
+		if _previous_status in {"failed", "finished", "stopped", "canceled"}:
+			_release_abandoned_sync_lock(previous_job)
+	lock_token = frappe.generate_hash(length=32)
+	enqueue(
+		_run_sync_background,
+		queue="long",
+		timeout=SYNC_JOB_TIMEOUT,
+		job_id=SYNC_JOB_ID,
+		deduplicate=True,
+		enqueue_after_commit=True,
+		dry_run=dry_run,
+		retry_of=log.name,
+		lock_token=lock_token,
+	)
+	return {"ok": True, "status": "Queued", "job_id": SYNC_JOB_ID, "dry_run": dry_run}
 
 
 @frappe.whitelist()

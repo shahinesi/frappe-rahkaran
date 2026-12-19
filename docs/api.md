@@ -12,8 +12,9 @@
 | `frappe_rahkaran.api.test_report` | `report_type`: `employee` یا `organization` | دریافت و Inspect فرادادهٔ گزارش تنظیم‌شده |
 | `frappe_rahkaran.api.inspect_employee_report` | — | Inspect گزارش کارکنان |
 | `frappe_rahkaran.api.inspect_organization_report` | — | Inspect گزارش سازمانی |
-| `frappe_rahkaran.api.sync` | `dry_run` (پیش‌فرض `0`) | اجرای دستی یا Dry Run |
-| `frappe_rahkaran.api.retry_failed_sync` | `log_name`, `dry_run` | اجرای مجدد فقط برای Sync ناموفق |
+| `frappe_rahkaran.api.sync` | `dry_run` (پیش‌فرض `0`) | قرار دادن Sync دستی یا Dry Run در صف `long` و بازگرداندن شناسهٔ Job |
+| `frappe_rahkaran.api.get_sync_job_status` | `job_id` | دریافت وضعیت Job و نتیجهٔ نهایی؛ فقط System Manager |
+| `frappe_rahkaran.api.retry_failed_sync` | `log_name`, `dry_run` | قرار دادن اجرای مجدد Sync ناموفق در صف `long` |
 
 نمونه:
 
@@ -25,3 +26,5 @@ Content-Type: application/json
 ```
 
 متد Inspect عنوان و ساختار گزارش را برای مدیر برمی‌گرداند تا نگاشت قابل بررسی باشد. از این API برای خروجی گرفتن عمومی یا دور زدن مجوزهای ERPNext استفاده نکنید. دسترسی Issue با Permission Hookهای سمت سرور اپ کنترل می‌شود.
+
+درخواست Sync سریعاً با وضعیت `Queued` پاسخ می‌دهد تا درخواست وب از محدودیت زمانی Gunicorn عبور نکند. کلاینت نتیجه را با `get_sync_job_status` و شناسهٔ بازگشتی پیگیری می‌کند؛ Sync واقعی و Dry Run هر دو در صف پس‌زمینه اجرا می‌شوند.
