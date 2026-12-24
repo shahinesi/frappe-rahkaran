@@ -29,6 +29,7 @@ def build_exit_history(rows, mapping, inactive_values, recorded, company, record
     ):
         raise ValueError("Exit history requires company and explicit source mappings")
     seen, months, additional = set(), Counter(), Counter()
+    days, additional_days = Counter(), Counter()
     recorded_numbers = recorded_numbers or {}
     source_numbers = (
         Counter(str(row.get(mapping["employee_number"]) or "").strip() for row in rows)
@@ -59,12 +60,16 @@ def build_exit_history(rows, mapping, inactive_values, recorded, company, record
         if dates and exit_date not in dates:
             mismatches += 1
         months[exit_date[:7]] += 1
+        days[exit_date] += 1
         if not dates:
             additional[exit_date[:7]] += 1
+            additional_days[exit_date] += 1
     return {
         "company": company,
         "months": dict(sorted(months.items())),
         "not_in_employee": dict(sorted(additional.items())),
+        "days": dict(sorted(days.items())),
+        "not_in_employee_days": dict(sorted(additional_days.items())),
         "invalid_dates": invalid,
         "date_mismatches": mismatches,
     }

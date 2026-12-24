@@ -1,0 +1,131 @@
+"""Localize the approved, non-standard workforce dashboard copy."""
+
+import json
+
+import frappe
+
+from frappe_rahkaran.reporting.workforce_chart import WORKBOOK_TITLE, refresh_workforce_query
+
+CHART_TITLES = {
+    "Active Employees": "کارکنان فعال",
+    "New Hires": "استخدام‌های جدید",
+    "Employee Exits": "خروج کارکنان",
+    "Active Employees, New Hires and Exits by Month": "کارکنان فعال، استخدام‌ها و خروج‌ها به تفکیک ماه",
+    "Employees by Department": "کارکنان به تفکیک واحد سازمانی",
+    "Employees by Designation": "کارکنان به تفکیک عنوان شغلی",
+    "Exits by Department (This FY)": "خروج کارکنان به تفکیک واحد در سال مالی جاری",
+    "New Hires and Exits (This FY)": "استخدام‌ها و خروج‌ها در سال مالی جاری",
+}
+LABELS = {
+    **CHART_TITLES,
+    "New Hires (This FY)": "استخدام‌های جدید در سال مالی جاری",
+    "Employee Exits (This FY)": "خروج کارکنان در سال مالی جاری",
+    "since FY start": "از آغاز سال مالی",
+    "vs last FY": "در مقایسه با سال مالی قبل",
+    "At Fiscal Year Start": "در آغاز سال مالی",
+    "Employees": "کارکنان",
+    "New Hires": "استخدام‌های جدید",
+    "Exits": "خروج‌ها",
+    "Month": "ماه",
+    "Department": "واحد سازمانی",
+    "Designation": "عنوان شغلی",
+    "Employee": "کارمند",
+    "Name": "نام",
+    "Type": "نوع",
+    "Date": "تاریخ",
+    "Average": "میانگین",
+}
+
+
+def _localized_config(value, parent=None):
+    if isinstance(value, list):
+        return [_localized_config(item, parent) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        display_key = key in ("measure_name", "dimension_name", "axis_label", "label")
+        if key == "column_name" and parent == "column":
+            display_key = True  # order_by refers to a generated display alias
+        result[key] = LABELS.get(item, item) if display_key and isinstance(item, str) else _localized_config(item, key)
+    return result
+
+
+def configure_workforce_localization():
+    """Update only the approved custom copy; never edit standard Insights records."""
+    frappe.only_for("System Manager")
+    workbook = frappe.db.get_value("Insights Workbook", {"title": WORKBOOK_TITLE}, "name")
+    if not workbook or frappe.db.get_value("Insights Workbook", workbook, "is_standard"):
+        raise ValueError("A custom Rahkaran Workforce workbook is required")
+    dashboards = frappe.get_all(
+        "Insights Dashboard v3", filters={"workbook": workbook, "is_standard": 0}, fields=["name"]
+    )
+    if len(dashboards) != 1:
+        raise ValueError("The custom workforce dashboard is missing or ambiguous")
+    _backfill_exit_days()
+    refresh_workforce_query()
+    charts = frappe.get_all(
+        "Insights Chart v3", filters={"workbook": workbook, "is_standard": 0}, fields=["name"]
+    )
+    for row in charts:
+        chart = frappe.get_doc("Insights Chart v3", row.name)
+        chart.title = CHART_TITLES.get(chart.title, chart.title)
+        chart.config = json.dumps(_localized_config(json.loads(chart.config or "{}")), ensure_ascii=False)
+        chart.save(ignore_permissions=True)
+    dashboard = frappe.get_doc("Insights Dashboard v3", dashboards[0].name)
+    items = json.loads(dashboard.items or "[]")
+    for item in items:
+        if item.get("type") == "filter" and item.get("filter_name") == "Company":
+            item["filter_name"] = "شرکت"
+    dashboard.title = "منابع انسانی"
+    dashboard.items = json.dumps(items, ensure_ascii=False)
+    dashboard.save(ignore_permissions=True)
+    return dashboard.name
+
+
+def _backfill_exit_days():
+    """Enrich an existing aggregate only when the live snapshot agrees with it."""
+    from frappe_rahkaran.sync.exit_history import collect_exit_history, serialize_exit_history
+    from frappe_rahkaran.sync.mappings import EMPLOYEE_REPORT_MAPPING_DEFAULTS
+    from frappe_rahkaran.sync.service import _json_values, _mapping, _read_section, _setting
+
+    log_name = frappe.db.get_value(
+        "Rahkaran Sync Log",
+        {"dry_run": 0, "status": ["in", ["Success", "No Changes", "Partial Success"]],
+         "exit_history_json": ["is", "set"]},
+        "name", order_by="creation desc",
+    )
+    if not log_name:
+        raise ValueError("A successful source snapshot is required")
+    previous = json.loads(frappe.db.get_value("Rahkaran Sync Log", log_name, "exit_history_json"))
+    if "not_in_employee_days" in previous:
+        return
+    settings = frappe.get_single("Rahkaran Settings")
+    section = _read_section(settings, "employee")
+    mapping = _mapping(settings, "employee", set(EMPLOYEE_REPORT_MAPPING_DEFAULTS), section["columns"],
+                       required=("employee_id", "employee_status"))
+    current = collect_exit_history(
+        settings, section, mapping,
+        _json_values(_setting(settings, "inactive_status_values"), frappe._("Inactive Status Values")),
+    )
+    if any(previous.get(k) != current.get(k) for k in ("company", "months", "not_in_employee",
+                                                        "invalid_dates", "date_mismatches")):
+        raise ValueError("Source exit totals changed; run the normal sync before refreshing the dashboard")
+    frappe.db.set_value("Rahkaran Sync Log", log_name, "exit_history_json",
+                        serialize_exit_history(current), update_modified=False)
+
+
+def workforce_dashboard_onload(doc, method=None):
+    """Render the approved custom copy at the existing Desk dashboard route."""
+    if doc.name != "Human Resource":
+        return
+    workbook = frappe.db.get_value("Insights Workbook", {"title": WORKBOOK_TITLE}, "name")
+    if not workbook or frappe.db.get_value("Insights Workbook", workbook, "is_standard"):
+        return
+    dashboards = frappe.get_all(
+        "Insights Dashboard v3",
+        filters={"workbook": workbook, "is_standard": 0, "title": "منابع انسانی"},
+        pluck="name",
+    )
+    if len(dashboards) == 1:
+        doc.set_onload("island", {"name": "insights.dashboard", "props": {"dashboard": dashboards[0]}})

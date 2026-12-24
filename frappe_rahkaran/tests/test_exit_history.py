@@ -32,6 +32,8 @@ class TestExitHistory(unittest.TestCase):
         )
         self.assertEqual(result["months"], {"2026-06": 2})
         self.assertEqual(result["not_in_employee"], {"2026-06": 1})
+        self.assertEqual(result["days"], {"2026-06-22": 2})
+        self.assertEqual(result["not_in_employee_days"], {"2026-06-22": 1})
 
     def test_unique_employee_number_avoids_double_counting(self):
         rows = [

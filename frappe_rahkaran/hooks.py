@@ -73,6 +73,9 @@ has_permission = {
 }
 
 doc_events = {
+    "Dashboard": {
+        "onload": "frappe_rahkaran.reporting.workforce_localization.workforce_dashboard_onload",
+    },
     "User": {
         "before_save": "frappe_rahkaran.sync.service.clear_manual_user_managed_markers",
     },
