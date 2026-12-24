@@ -33,6 +33,7 @@ EMPLOYEE_FIELDS = {
     "last_name",
     "mobile_no",
     "employee_status",
+    "inactive_date",
     "date_of_joining",
     "date_of_birth",
     "gender",
@@ -331,6 +332,12 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts, *, force_in
     # Preserve the current account state when Employee validation fails. A
     # pending HR record must not disable an already-enabled managed account.
     existing_user = _find_one("User", {"username": national_id}, "User")
+    # Historical exits without an Employee must not create disabled accounts.
+    # An existing managed account still follows the explicit source exit status.
+    if values.get("status") == "Inactive":
+        if not existing_user:
+            return
+        force_inactive = True
     pending_status = (
         "Active"
         if (
@@ -401,17 +408,46 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts, *, force_in
 def _read_section(settings, report_type):
     path = (_setting(settings, f"{report_type}_report_path") or "").strip()
     title = (_setting(settings, f"{report_type}_report_title") or "").strip()
-    if not path or not title:
-        frappe.throw(
-            _("Configure the {0} report path and exact section title first.").format(report_type)
-        )
+    if not path:
+        frappe.throw(_("Configure the {0} report path first.").format(report_type))
     sections = read_report(path)
     if not isinstance(sections, list):
         frappe.throw(_("The {0} report response is invalid.").format(report_type))
     matched = [section for section in sections if section.get("title") == title]
-    if len(matched) != 1:
-        frappe.throw(_("The configured {0} section was not found uniquely.").format(report_type))
-    section = matched[0]
+    if len(matched) == 1:
+        section = matched[0]
+    else:
+        required_sources = (
+            {"id", "fullName", "stateTitle"}
+            if report_type == "employee"
+            else {"NodeKey", "ParentKey", "NodeType", "EmployeeCode"}
+        )
+        candidates = [
+            section
+            for section in sections
+            if isinstance(section, dict)
+            and isinstance(section.get("columns"), list)
+            and required_sources
+            <= {
+                column.get("name")
+                for column in section["columns"]
+                if isinstance(column, dict)
+            }
+        ]
+        if len(candidates) != 1:
+            frappe.throw(_("The {0} section was not found uniquely.").format(report_type))
+        section = candidates[0]
+        # A renamed section is accepted only when its required source columns
+        # identify exactly one section in the live API response.
+        settings.db_set(
+            {
+                f"{report_type}_report_title": section["title"],
+                f"{report_type}_report_status": "Not Checked",
+                f"{report_type}_report_validated_at": None,
+            },
+            update_modified=False,
+        )
+        settings.set(f"{report_type}_report_title", section["title"])
     if not isinstance(section.get("columns"), list) or not isinstance(section.get("rows"), list):
         frappe.throw(_("The {0} report section has an invalid shape.").format(report_type))
     return section
@@ -436,6 +472,10 @@ def _mapping(settings, report_type, allowed, columns, required=()):
             mapping[target] = source
     for target, source in mapping.items():
         if not isinstance(source, str) or source not in available:
+            if target == "inactive_date":
+                # Exit dates were added by the expanded status report. A
+                # deliberately configured older employee source may omit it.
+                continue
             frappe.throw(
                 _("The configured source for {0} is absent from the live report.").format(target)
             )
@@ -833,6 +873,9 @@ def _employee_values(
                 frappe.throw(_("Mapped {0} is not a valid report date.").format(fieldname))
         data[fieldname] = value
 
+    if status == "Inactive" and values.get("inactive_date"):
+        data["relieving_date"] = values["inactive_date"]
+
     if data.get("gender"):
         data[EMPLOYEE_GENDER_MANAGED_FIELD] = 1
     if data.get("date_of_birth"):
@@ -983,7 +1026,7 @@ def _apply_source_mobile(doc, fieldname, marker_field, source_value):
 
 def _employee_value_matches(fieldname, current, expected):
     """Compare ERPNext Date values with canonical API date strings."""
-    if fieldname in {"date_of_joining", "date_of_birth"}:
+    if fieldname in {"date_of_joining", "date_of_birth", "relieving_date"}:
         try:
             return parse_report_date(current) == parse_report_date(expected)
         except (TypeError, ValueError):
@@ -1369,6 +1412,37 @@ def _sync_employees(settings, section, organization, dry_run):
             )
             continue
         values["status"] = state
+        raw_inactive_date = values.get("inactive_date")
+        values["inactive_date"] = None
+        if state == "Inactive":
+            if raw_inactive_date in (None, ""):
+                _record_employee_issue(
+                    item_errors,
+                    values,
+                    stage="Exit Date Validation",
+                    field="inactive_date",
+                    reason="تاریخ خروج برای کارمند غیرفعال در گزارش راهکاران خالی است.",
+                    severity="Warning",
+                    result="Partial",
+                    action="تاریخ خروج را در راهکاران تکمیل کنید و همگام‌سازی را دوباره اجرا کنید.",
+                )
+            else:
+                try:
+                    values["inactive_date"] = parse_report_date(raw_inactive_date)
+                except (TypeError, ValueError):
+                    _record_employee_issue(
+                        item_errors,
+                        values,
+                        stage="Exit Date Validation",
+                        field="inactive_date",
+                        source_value=raw_inactive_date,
+                        reason="تاریخ خروج راهکاران معتبر نیست.",
+                        severity="Warning",
+                        result="Partial",
+                        action=(
+                            "تاریخ خروج را در راهکاران اصلاح کنید و همگام‌سازی را دوباره اجرا کنید."
+                        ),
+                    )
         _normalize_demographics(values, item_errors)
         canonical.append(values)
 

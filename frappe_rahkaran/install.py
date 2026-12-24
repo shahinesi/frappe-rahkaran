@@ -49,12 +49,12 @@ def ensure_office_profile_defaults():
     values = {}
     defaults = {
         "base_url": "https://ircarpet-r.abramad.cloud",
-        "employee_report_path": "/DataSources/007_ActiveEmployeeList",
-        "employee_report_title": "ActiveEmployees",
+        "employee_report_path": "/DataSources/009_EmployeeStatusList",
+        "employee_report_title": "",
         "organization_report_path": "/DataSources/008_organizational_structure_tree",
         "organization_report_title": "OrganizationalPostJobs",
         "email_domain": "ircarpet-r.com",
-        "active_status_values": '["فعال"]',
+        "active_status_values": '["فعال", "جدید"]',
         "session_ttl_minutes": 30,
         "schedule_type": "Daily",
         "daily_time": "00:00:00",
@@ -65,6 +65,24 @@ def ensure_office_profile_defaults():
     for fieldname, value in defaults.items():
         if not settings.get(fieldname):
             values[fieldname] = value
+    # Move only the known built-in employee report profile forward. A site
+    # administrator's custom report path or title must remain untouched.
+    if settings.get("employee_report_path") == "/DataSources/007_ActiveEmployeeList":
+        values["employee_report_path"] = "/DataSources/009_EmployeeStatusList"
+    if (
+        settings.get("employee_report_path") == "/DataSources/007_ActiveEmployeeList"
+        and settings.get("employee_report_title") == "ActiveEmployees"
+    ):
+        # The expanded report has a renamed section. Test Report / the sync
+        # resolver discovers the unique section title from the live response.
+        values["employee_report_title"] = ""
+    if not settings.get("inactive_status_values") or settings.get("inactive_status_values") == "[]":
+        values["inactive_status_values"] = '["غیر فعال"]'
+    # The expanded status report marks new hires as "جدید" (state 1). Migrate
+    # only the previous built-in active mapping; leave administrator choices intact.
+    version = int(settings.get("mapping_defaults_version") or 0)
+    if version < 4 and settings.get("active_status_values") == '["فعال"]':
+        values["active_status_values"] = '["فعال", "جدید"]'
     if not settings.get("default_company") and frappe.db.exists("Company", "شهرفرش"):
         values["default_company"] = "شهرفرش"
 
@@ -90,7 +108,12 @@ def ensure_office_profile_defaults():
             and parsed.get("date_of_birth") == "dateOfBirth"
         ):
             merged["date_of_birth"] = default["date_of_birth"]
-        if merged != parsed and version < 2:
+        if fieldname == "employee_field_mapping" and version < 3:
+            # Only replace the known old status source. Preserve every other
+            # administrator-selected mapping while adding the new exit date.
+            if parsed.get("employee_status") == "employeeStatusTitle":
+                merged["employee_status"] = default["employee_status"]
+        if merged != parsed and version < 3:
             values[fieldname] = json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
         return True
 
@@ -104,22 +127,25 @@ def ensure_office_profile_defaults():
         branch_mapping = json.loads(settings.get("branch_cost_center_mapping") or "{}")
     except (TypeError, ValueError):
         branch_mapping = None
-    if isinstance(branch_mapping, dict) and int(settings.get("mapping_defaults_version") or 0) < 2:
+    if isinstance(branch_mapping, dict) and int(settings.get("mapping_defaults_version") or 0) < 3:
         merged_branch_mapping = {**BRANCH_COST_CENTER_MAPPING_DEFAULTS, **branch_mapping}
         if merged_branch_mapping != branch_mapping:
             values["branch_cost_center_mapping"] = json.dumps(
                 merged_branch_mapping, ensure_ascii=False, separators=(",", ":")
             )
     if valid_employee_mapping and valid_organization_mapping and isinstance(branch_mapping, dict):
-        values["mapping_defaults_version"] = 2
+        values["mapping_defaults_version"] = 4
     for report_type in ("employee", "organization"):
+        fields_to_invalidate = (
+            f"{report_type}_report_path",
+            f"{report_type}_report_title",
+            f"{report_type}_field_mapping",
+        )
+        if report_type == "employee":
+            fields_to_invalidate += ("active_status_values",)
         if any(
             fieldname in values
-            for fieldname in (
-                f"{report_type}_report_path",
-                f"{report_type}_report_title",
-                f"{report_type}_field_mapping",
-            )
+            for fieldname in fields_to_invalidate
         ):
             values[f"{report_type}_report_status"] = "Not Checked"
             values[f"{report_type}_report_validated_at"] = None

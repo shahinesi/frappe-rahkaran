@@ -10,6 +10,8 @@ from frappe_rahkaran.sync.service import (
     _deactivate_missing,
     _employee_values,
     _organization_snapshot_is_complete,
+    _read_section,
+    _status,
     _sync_employees,
     _sync_organization,
     _sync_outcome_status,
@@ -33,7 +35,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         self.settings.default_company = self.company
         self.settings.email_domain = "example.test"
         self.settings.active_status_values = json.dumps(["فعال"])
-        self.settings.inactive_status_values = json.dumps(["غیرفعال"])
+        self.settings.inactive_status_values = json.dumps(["غیرفعال", "غیر فعال"])
         self.settings.full_snapshot_verified = 0
         self.settings.approved_snapshot_row_count = 0
         self.settings.smtp_verified = 0
@@ -93,6 +95,11 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                 "gender": "gender",
             }
         )
+
+    def test_new_hire_status_is_active_when_configured_by_verified_profile(self):
+        self.assertEqual(_status("جدید", {"فعال", "جدید"}, {"غیر فعال"}), "Active")
+        self.assertEqual(_status("غیر فعال", {"فعال", "جدید"}, {"غیر فعال"}), "Inactive")
+        self.assertIsNone(_status("مرخصی پزشکی", {"فعال", "جدید"}, {"غیر فعال"}))
 
     def _run_sync_with_employee_counts(
         self, dry_run, employee_error=None, employee_counts=None, records_read=10
@@ -159,6 +166,92 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
                 values, self.settings, "Active", organization=organization
             )
         self.assertEqual(result["designation"], "Verified Organization Designation")
+
+    def test_expanded_employee_report_title_is_discovered_from_unique_live_schema(self):
+        self.settings.employee_report_path = "/DataSources/009_EmployeeStatusList"
+        self.settings.employee_report_title = "ActiveEmployees"
+        section = {
+            "title": "EmployeeStatusList",
+            "columns": [
+                {"name": name, "label": name}
+                for name in ("id", "fullName", "stateTitle")
+            ],
+            "rows": [],
+        }
+        with patch("frappe_rahkaran.sync.service.read_report", return_value=[section]):
+            selected = _read_section(self.settings, "employee")
+        self.assertEqual(selected["title"], "EmployeeStatusList")
+        self.assertEqual(self.settings.employee_report_title, "EmployeeStatusList")
+
+    def test_inactive_employee_sync_saves_real_jalali_exit_date_and_disables_user(self):
+        section = json.loads(json.dumps(self.section))
+        section["columns"].extend(
+            [
+                {"name": "stateTitle", "label": "stateTitle"},
+                {"name": "inactiveDatePersian", "label": "inactiveDatePersian"},
+            ]
+        )
+        section["rows"][0].update(
+            {"stateTitle": "غیر فعال", "inactiveDatePersian": "1405/01/01"}
+        )
+        mapping = json.loads(self.settings.employee_field_mapping)
+        mapping["employee_status"] = "stateTitle"
+        mapping["inactive_date"] = "inactiveDatePersian"
+        self.settings.employee_field_mapping = json.dumps(mapping, ensure_ascii=False)
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+
+        result, _, _ = _sync_employees(self.settings, section, organization, False)
+
+        employee_name = frappe.db.get_value(
+            "Employee", {"custom_rahkaran_employee_id": self.external_id}, "name"
+        )
+        user_name = frappe.db.get_value("User", {"username": self.national_id}, "name")
+        self.assertTrue(employee_name)
+        self.assertTrue(user_name)
+        self.assertEqual(frappe.db.get_value("Employee", employee_name, "status"), "Inactive")
+        self.assertEqual(
+            str(frappe.db.get_value("Employee", employee_name, "relieving_date")),
+            "2026-03-21",
+        )
+        self.assertEqual(frappe.db.get_value("User", user_name, "enabled"), 0)
+        self.assertEqual(result["users_inactive"], 1)
+
+    def test_invalid_exit_date_is_reported_without_aborting_employee_sync(self):
+        section = json.loads(json.dumps(self.section))
+        section["columns"].extend(
+            [
+                {"name": "stateTitle", "label": "stateTitle"},
+                {"name": "inactiveDatePersian", "label": "inactiveDatePersian"},
+            ]
+        )
+        section["rows"][0].update(
+            {"stateTitle": "غیر فعال", "inactiveDatePersian": "1405/12/30"}
+        )
+        mapping = json.loads(self.settings.employee_field_mapping)
+        mapping["employee_status"] = "stateTitle"
+        mapping["inactive_date"] = "inactiveDatePersian"
+        self.settings.employee_field_mapping = json.dumps(mapping, ensure_ascii=False)
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+
+        result, _, _ = _sync_employees(self.settings, section, organization, False)
+
+        employee_name = frappe.db.get_value(
+            "Employee", {"custom_rahkaran_employee_id": self.external_id}, "name"
+        )
+        self.assertTrue(employee_name)
+        self.assertEqual(frappe.db.get_value("Employee", employee_name, "status"), "Inactive")
+        self.assertFalse(frappe.db.get_value("Employee", employee_name, "relieving_date"))
+        self.assertTrue(any(error["field"] == "inactive_date" for error in result["item_errors"]))
 
     def test_ambiguous_organization_job_title_does_not_fall_back_to_employee_report(self):
         values = {
@@ -773,6 +866,29 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             frappe.db.exists("Employee", {"custom_rahkaran_employee_id": self.external_id})
         )
         self.assertFalse(frappe.db.exists("User", {"username": self.national_id}))
+
+    def test_historical_exit_without_employee_does_not_create_a_user(self):
+        self.settings.employee_field_mapping = json.dumps(
+            {
+                "employee_id": "id",
+                "national_id": "nationalId",
+                "full_name": "fullName",
+                "employee_status": "statusTitle",
+            }
+        )
+        self.section["rows"][0]["statusTitle"] = "غیر فعال"
+        organization = {
+            "employee_facts": {},
+            "ambiguous_employee_facts": set(),
+            "department_ids": set(),
+            "designation_ids": set(),
+        }
+        result, _, _ = _sync_employees(self.settings, self.section, organization, False)
+        self.assertEqual(result["users_created"], 0)
+        self.assertFalse(frappe.db.exists("User", {"username": self.national_id}))
+        self.assertFalse(
+            frappe.db.exists("Employee", {"custom_rahkaran_employee_id": self.external_id})
+        )
 
     def test_employee_failure_preserves_existing_active_user_and_removes_employee_role(self):
         user = frappe.get_doc(

@@ -184,7 +184,8 @@ def test_report(report_type):
 		contracts = {
 			"employee": {
 				"id", "employeeCode", "partyId", "fullName", "nationalId", "mobile",
-				"employeeStatus", "employeeStatusTitle", "statuteId", "statuteNumber",
+				"state", "stateTitle", "inactiveDate", "inactiveDatePersian", "gender",
+				"genderTitle", "birthDatePersian", "statuteId", "statuteNumber",
 				"statuteStatus", "statuteStatusTitle", "applyDate", "expiryDate", "confirmDate",
 				"employmentTypeId", "employmentTypeTitle", "departmentId", "departmentTitle",
 				"jobId", "jobTitle", "postId", "postTitle",
@@ -197,7 +198,7 @@ def test_report(report_type):
 			},
 		}[report_type]
 		core_headers = {
-			"employee": {"id", "employeeCode", "fullName", "nationalId", "employeeStatusTitle"},
+			"employee": {"id", "employeeCode", "fullName", "nationalId", "stateTitle"},
 			"organization": {"NodeKey", "ParentKey", "NodeType", "EmployeeCode", "EmploymentDate"},
 		}[report_type]
 		candidates = [

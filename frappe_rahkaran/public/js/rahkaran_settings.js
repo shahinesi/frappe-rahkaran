@@ -87,7 +87,7 @@ function inspect_report(frm, report_type) {
 
 function is_schema_compatible(report_type, section) {
 	const required = report_type === "employee"
-		? ["id", "employeeCode", "fullName", "nationalId", "employeeStatusTitle"]
+		? ["id", "employeeCode", "fullName", "nationalId", "stateTitle", "inactiveDatePersian"]
 		: ["NodeKey", "ParentKey", "NodeType", "DepartmentCode", "DepartmentTitle", "PostCode", "PostTitle", "EmployeeCode", "EmploymentDate"];
 	const names = (section.columns || []).map((column) => column.name);
 	return required.every((name) => names.includes(name));

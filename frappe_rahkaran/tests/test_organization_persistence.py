@@ -140,6 +140,10 @@ class TestOrganizationPersistence(FrappeTestCase):
                         "date_of_birth": "dateOfBirth",
                     }
                 ),
+                "employee_report_path": "/DataSources/007_ActiveEmployeeList",
+                "employee_report_title": "ActiveEmployees",
+                "active_status_values": '["فعال"]',
+                "inactive_status_values": "[]",
                 "organization_field_mapping": json.dumps(
                     {"post_code": "ConfiguredPostCode", "employee_number": "EmployeeCode"}
                 ),
@@ -162,7 +166,8 @@ class TestOrganizationPersistence(FrappeTestCase):
         employee_mapping = json.loads(settings.employee_field_mapping)
         organization_mapping = json.loads(settings.organization_field_mapping)
         branch_mapping = json.loads(settings.branch_cost_center_mapping)
-        self.assertEqual(employee_mapping["employee_status"], "employeeStatusTitle")
+        self.assertEqual(employee_mapping["employee_status"], "stateTitle")
+        self.assertEqual(employee_mapping["inactive_date"], "inactiveDatePersian")
         self.assertEqual(employee_mapping["employee_id"], "id")
         self.assertEqual(employee_mapping["employment_type_id"], "employmentTypeId")
         self.assertEqual(organization_mapping["post_code"], "ConfiguredPostCode")
@@ -172,7 +177,11 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertEqual(organization_mapping["employee_group"], "JobClassTitle")
         self.assertEqual(branch_mapping["custom-cost-center"]["branch"], "Custom Store")
         self.assertIn("202108-فروش داخلی-سالن فروش فرش ساری", branch_mapping)
-        self.assertEqual(settings.mapping_defaults_version, 2)
+        self.assertEqual(settings.mapping_defaults_version, 4)
+        self.assertEqual(settings.active_status_values, '["فعال", "جدید"]')
+        self.assertEqual(settings.employee_report_path, "/DataSources/009_EmployeeStatusList")
+        self.assertEqual(settings.employee_report_title, "")
+        self.assertEqual(settings.inactive_status_values, '["غیر فعال"]')
         self.assertEqual(employee_mapping["gender"], "gender")
         self.assertEqual(employee_mapping["gender_title"], "genderTitle")
         self.assertEqual(employee_mapping["date_of_birth"], "birthDatePersian")
