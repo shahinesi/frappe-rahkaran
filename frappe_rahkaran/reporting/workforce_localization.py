@@ -65,6 +65,7 @@ def configure_workforce_localization():
     _backfill_exit_days()
     refresh_workforce_query()
     _localize_movement_queries(workbook)
+    _configure_exit_totals(workbook, dashboards[0].name)
     charts = frappe.get_all(
         "Insights Chart v3", filters={"workbook": workbook, "is_standard": 0}, fields=["name"]
     )
@@ -83,6 +84,72 @@ def configure_workforce_localization():
     dashboard.save(ignore_permissions=True)
     link_workforce_dashboard()
     return dashboard.name
+
+
+def _configure_exit_totals(workbook, dashboard_name):
+    """Include aggregate-only source exits without inventing Employee records."""
+    title = "خروج‌های ثبت‌شده و تاریخی"
+    names = frappe.get_all(
+        "Insights Query v3", filters={"workbook": workbook, "title": title}, pluck="name"
+    )
+    if len(names) > 1:
+        raise ValueError("The workforce exit query is ambiguous")
+    query = frappe.get_doc("Insights Query v3", names[0]) if names else frappe.new_doc("Insights Query v3")
+    query.title = title
+    query.workbook = workbook
+    query.use_live_connection = 1
+    query.is_builder_query = 0
+    query.is_script_query = 0
+    query.is_native_query = 1
+    sql = """
+SELECT e.name, e.employee_name, COALESCE(d.department_name, 'نامشخص') AS department_name,
+       e.designation, e.date_of_joining, e.relieving_date, e.company, 1 AS exit_count
+FROM `tabEmployee` e
+LEFT JOIN `tabDepartment` d ON d.name = e.department
+WHERE e.relieving_date IS NOT NULL
+UNION ALL
+SELECT NULL, NULL, 'نامشخص', NULL, NULL, j.day,
+       JSON_UNQUOTE(JSON_EXTRACT(h.history, '$.company')),
+       CAST(JSON_UNQUOTE(JSON_EXTRACT(h.history,
+           CONCAT('$.not_in_employee_days."', j.day, '"'))) AS UNSIGNED)
+FROM (
+    SELECT exit_history_json AS history FROM `tabRahkaran Sync Log`
+    WHERE dry_run = 0 AND status IN ('Success', 'No Changes', 'Partial Success')
+      AND exit_history_json IS NOT NULL AND exit_history_json != ''
+    ORDER BY creation DESC LIMIT 1
+) h
+CROSS JOIN JSON_TABLE(JSON_KEYS(JSON_EXTRACT(h.history, '$.not_in_employee_days')),
+                      '$[*]' COLUMNS(day DATE PATH '$')) j
+""".strip()
+    query.operations = json.dumps([{"type": "sql", "data_source": "Site DB", "raw_sql": sql}],
+                                  ensure_ascii=False)
+    query.save(ignore_permissions=True)
+    query.execute(force=True, page_size=1, import_if_not_exists=False)
+    dashboard = frappe.get_doc("Insights Dashboard v3", dashboard_name)
+    items = json.loads(dashboard.items or "[]")
+    titles = {
+        "Employee Exits": "number",
+        CHART_TITLES["Employee Exits"]: "number",
+        "Exits by Department (This FY)": "department",
+        CHART_TITLES["Exits by Department (This FY)"]: "department",
+    }
+    for chart in frappe.get_all("Insights Chart v3", filters={"workbook": workbook, "is_standard": 0},
+                                fields=["name", "title"]):
+        kind = titles.get(chart.title)
+        if not kind:
+            continue
+        doc = frappe.get_doc("Insights Chart v3", chart.name)
+        config = json.loads(doc.config or "{}")
+        measure = config["number_columns"][0] if kind == "number" else config["y_axis"]["series"][0]["measure"]
+        measure.update({"aggregation": "sum", "column_name": "exit_count"})
+        doc.query = query.name
+        doc.config = json.dumps(config, ensure_ascii=False)
+        doc.save(ignore_permissions=True)
+        for item in items:
+            if item.get("type") == "filter" and chart.name in (item.get("links") or {}):
+                item["links"][chart.name] = f"`{query.name}`.`company`"
+    dashboard.items = json.dumps(items, ensure_ascii=False)
+    dashboard.save(ignore_permissions=True)
 
 
 def _localize_movement_queries(workbook):
