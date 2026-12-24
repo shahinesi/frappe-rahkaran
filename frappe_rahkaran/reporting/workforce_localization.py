@@ -66,6 +66,7 @@ def configure_workforce_localization():
     refresh_workforce_query()
     _localize_movement_queries(workbook)
     _configure_exit_totals(workbook, dashboards[0].name)
+    _configure_department_labels(workbook, dashboards[0].name)
     charts = frappe.get_all(
         "Insights Chart v3", filters={"workbook": workbook, "is_standard": 0}, fields=["name"]
     )
@@ -84,6 +85,60 @@ def configure_workforce_localization():
     dashboard.save(ignore_permissions=True)
     link_workforce_dashboard()
     return dashboard.name
+
+
+def _configure_department_labels(workbook, dashboard_name):
+    """Keep the donut's small remainder bucket readable in the custom copy."""
+    title = "کارکنان به تفکیک واحد با سایر"
+    names = frappe.get_all(
+        "Insights Query v3", filters={"workbook": workbook, "title": title}, pluck="name"
+    )
+    if len(names) > 1:
+        raise ValueError("The workforce department query is ambiguous")
+    query = frappe.get_doc("Insights Query v3", names[0]) if names else frappe.new_doc("Insights Query v3")
+    query.title = title
+    query.workbook = workbook
+    query.use_live_connection = 1
+    query.is_builder_query = 0
+    query.is_script_query = 0
+    query.is_native_query = 1
+    sql = """
+WITH employed AS (
+    SELECT e.name, e.employee_name, e.designation, e.date_of_joining, e.company,
+           COALESCE(d.department_name, 'نامشخص') AS department_name
+    FROM `tabEmployee` e LEFT JOIN `tabDepartment` d ON d.name = e.department
+    WHERE e.status NOT IN ('Inactive', 'Suspended') AND e.date_of_joining <= CURRENT_DATE
+      AND (e.relieving_date IS NULL OR e.relieving_date >= CURRENT_DATE)
+), ranked AS (
+    SELECT company, department_name,
+           ROW_NUMBER() OVER (PARTITION BY company ORDER BY COUNT(*) DESC, department_name) AS position
+    FROM employed GROUP BY company, department_name
+)
+SELECT e.name, e.employee_name, e.designation, e.date_of_joining, e.company,
+       CASE WHEN r.position <= 5 THEN e.department_name ELSE 'سایر' END AS department_name
+FROM employed e JOIN ranked r ON r.company = e.company AND r.department_name = e.department_name
+""".strip()
+    query.operations = json.dumps([{"type": "sql", "data_source": "Site DB", "raw_sql": sql}],
+                                  ensure_ascii=False)
+    query.save(ignore_permissions=True)
+    query.execute(force=True, page_size=1, import_if_not_exists=False)
+    charts = frappe.get_all(
+        "Insights Chart v3", filters={"workbook": workbook, "is_standard": 0,
+                                     "title": ["in", ["Employees by Department", CHART_TITLES["Employees by Department"]]]},
+        pluck="name",
+    )
+    if len(charts) != 1:
+        raise ValueError("The custom department chart is missing or ambiguous")
+    chart = frappe.get_doc("Insights Chart v3", charts[0])
+    chart.query = query.name
+    chart.save(ignore_permissions=True)
+    dashboard = frappe.get_doc("Insights Dashboard v3", dashboard_name)
+    items = json.loads(dashboard.items or "[]")
+    for item in items:
+        if item.get("type") == "filter" and chart.name in (item.get("links") or {}):
+            item["links"][chart.name] = f"`{query.name}`.`company`"
+    dashboard.items = json.dumps(items, ensure_ascii=False)
+    dashboard.save(ignore_permissions=True)
 
 
 def _configure_exit_totals(workbook, dashboard_name):
@@ -121,6 +176,21 @@ FROM (
 CROSS JOIN JSON_TABLE(JSON_KEYS(JSON_EXTRACT(h.history, '$.not_in_employee_days')),
                       '$[*]' COLUMNS(day DATE PATH '$')) j
 """.strip()
+    # Insights' localized calendar can start a year in Farvardin. ERPNext's
+    # configured Fiscal Year is authoritative for this particular card.
+    sql = f"""
+SELECT x.* FROM ({sql}) x
+WHERE x.relieving_date <= CURRENT_DATE AND EXISTS (
+    SELECT 1 FROM `tabFiscal Year` fy
+    WHERE fy.disabled = 0 AND CURRENT_DATE BETWEEN fy.year_start_date AND fy.year_end_date
+      AND x.relieving_date BETWEEN fy.year_start_date AND fy.year_end_date
+      AND (NOT EXISTS (SELECT 1 FROM `tabFiscal Year Company` fc
+                       WHERE fc.parent = fy.name AND fc.parenttype = 'Fiscal Year')
+           OR EXISTS (SELECT 1 FROM `tabFiscal Year Company` fc
+                      WHERE fc.parent = fy.name AND fc.parenttype = 'Fiscal Year'
+                        AND fc.company = x.company))
+)
+""".strip()
     query.operations = json.dumps([{"type": "sql", "data_source": "Site DB", "raw_sql": sql}],
                                   ensure_ascii=False)
     query.save(ignore_permissions=True)
@@ -142,6 +212,12 @@ CROSS JOIN JSON_TABLE(JSON_KEYS(JSON_EXTRACT(h.history, '$.not_in_employee_days'
         config = json.loads(doc.config or "{}")
         measure = config["number_columns"][0] if kind == "number" else config["y_axis"]["series"][0]["measure"]
         measure.update({"aggregation": "sum", "column_name": "exit_count"})
+        if kind == "number":
+            # The query already applies ERPNext's fiscal year. A second
+            # Insights calendar window would apply a different year boundary.
+            config.pop("window", None)
+            for options in config.get("number_column_options") or []:
+                options.pop("comparison", None)
         doc.query = query.name
         doc.config = json.dumps(config, ensure_ascii=False)
         doc.save(ignore_permissions=True)
