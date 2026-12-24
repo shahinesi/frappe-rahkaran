@@ -14,6 +14,7 @@ from frappe_rahkaran.sync.mappings import (
     EMPLOYEE_REPORT_MAPPING_DEFAULTS,
     ORGANIZATION_REPORT_MAPPING_DEFAULTS,
 )
+from frappe_rahkaran.sync.organization_persistence import DEFAULT_COST_CENTER_CODE_PATTERN
 
 EMPLOYEE_REPORT_DEFAULTS = EMPLOYEE_REPORT_MAPPING_DEFAULTS
 ORGANIZATION_REPORT_DEFAULTS = ORGANIZATION_REPORT_MAPPING_DEFAULTS
@@ -65,6 +66,12 @@ def ensure_office_profile_defaults():
     for fieldname, value in defaults.items():
         if not settings.get(fieldname):
             values[fieldname] = value
+    # Frappe's HTML sanitizer can strip the named groups from the built-in
+    # expression. Repair only this exact previously stored corrupted value.
+    if settings.get("cost_center_code_pattern") == (
+        "^(?P<code>[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)-(?P.+)$</code>"
+    ):
+        values["cost_center_code_pattern"] = DEFAULT_COST_CENTER_CODE_PATTERN
     # Move only the known built-in employee report profile forward. A site
     # administrator's custom report path or title must remain untouched.
     if settings.get("employee_report_path") == "/DataSources/007_ActiveEmployeeList":

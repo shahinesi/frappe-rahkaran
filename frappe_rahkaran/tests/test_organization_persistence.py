@@ -186,6 +186,29 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertEqual(employee_mapping["gender_title"], "genderTitle")
         self.assertEqual(employee_mapping["date_of_birth"], "birthDatePersian")
 
+    def test_profile_repairs_only_known_corrupted_cost_center_pattern(self):
+        from frappe_rahkaran.sync.organization_persistence import DEFAULT_COST_CENTER_CODE_PATTERN
+
+        settings = frappe.get_single("Rahkaran Settings")
+        settings.db_set(
+            "cost_center_code_pattern",
+            "^(?P<code>[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)-(?P.+)$</code>",
+            update_modified=False,
+        )
+        ensure_office_profile_defaults()
+        self.assertEqual(
+            frappe.get_single("Rahkaran Settings").cost_center_code_pattern,
+            DEFAULT_COST_CENTER_CODE_PATTERN,
+        )
+        settings.db_set(
+            "cost_center_code_pattern", r"(?P<code>\d+):(?P<name>.+)", update_modified=False
+        )
+        ensure_office_profile_defaults()
+        self.assertEqual(
+            frappe.get_single("Rahkaran Settings").cost_center_code_pattern,
+            r"(?P<code>\d+):(?P<name>.+)",
+        )
+
     def _graph(self):
         return build_organization_graph(
             [

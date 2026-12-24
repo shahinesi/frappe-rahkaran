@@ -41,7 +41,7 @@
   {"fieldname": "organization_report_validated_at", "fieldtype": "Datetime", "label": "Organization Report Last Validated", "read_only": 1},
   {"fieldname": "organization_field_mapping", "fieldtype": "Code", "label": "Organization Field Mapping (JSON)", "options": "JSON"},
   {"fieldname": "branch_cost_center_mapping", "fieldtype": "Code", "label": "Store Branch Mapping by Cost Center (JSON)", "options": "JSON"},
-  {"default": "^(?P<code>[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)-(?P<name>.+)$", "fieldname": "cost_center_code_pattern", "fieldtype": "Data", "label": "Cost Center Code and Name Pattern", "description": "The expression must contain named code and name groups and must match the complete CostCenterTitle."},
+  {"default": "^(?P<code>[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)-(?P<name>.+)$", "fieldname": "cost_center_code_pattern", "fieldtype": "Data", "ignore_xss_filter": 1, "label": "Cost Center Code and Name Pattern", "description": "The expression must contain named code and name groups and must match the complete CostCenterTitle."},
   {"fieldname": "mapping_defaults_version", "fieldtype": "Int", "label": "Mapping Defaults Version", "default": "0", "read_only": 1, "hidden": 1},
   {"default": "[\"فعال\", \"جدید\"]", "fieldname": "active_status_values", "fieldtype": "Code", "label": "Active Status Values (JSON)", "options": "JSON"},
   {"default": "[\"غیر فعال\"]", "fieldname": "inactive_status_values", "fieldtype": "Code", "label": "Inactive Status Values (JSON)", "options": "JSON"},
