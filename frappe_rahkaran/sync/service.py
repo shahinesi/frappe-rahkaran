@@ -1480,6 +1480,20 @@ def _sync_employees(settings, section, organization, dry_run):
 
     for values in canonical:
         employee_id = values["employee_id"]
+        existing_name = _find_one("Employee", {EMPLOYEE_EXTERNAL_ID: employee_id}, "Employee")
+        if (
+            values["status"] == "Inactive"
+            and not existing_name
+            and not values.get("date_of_joining")
+        ):
+            # The expanded report includes historical exits. Without a verified
+            # joining date there is no Employee to create. Still reconcile an
+            # existing managed User, without treating this as a failed hire.
+            if values.get("national_id"):
+                _upsert_pending_employee_user(values, settings, dry_run, counts)
+            counts["records_skipped"] += 1
+            counts["snapshot_safe"] = False
+            continue
         employee_code = values.get("employee_number")
         employee_code = employee_code.strip() if isinstance(employee_code, str) else None
         designation_issue = organization.get(
@@ -1544,7 +1558,6 @@ def _sync_employees(settings, section, organization, dry_run):
                 ),
             )
             warnings.add(_("Some Employee Designations could not be resolved."))
-        existing_name = _find_one("Employee", {EMPLOYEE_EXTERNAL_ID: employee_id}, "Employee")
         if not existing_name and not data.get("date_of_joining"):
             _upsert_pending_employee_user(values, settings, dry_run, counts)
             counts["records_skipped"] += 1

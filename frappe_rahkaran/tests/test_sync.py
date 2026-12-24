@@ -885,6 +885,9 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         }
         result, _, _ = _sync_employees(self.settings, self.section, organization, False)
         self.assertEqual(result["users_created"], 0)
+        self.assertFalse(
+            any(error["field"] == "date_of_joining" for error in result["item_errors"])
+        )
         self.assertFalse(frappe.db.exists("User", {"username": self.national_id}))
         self.assertFalse(
             frappe.db.exists("Employee", {"custom_rahkaran_employee_id": self.external_id})
