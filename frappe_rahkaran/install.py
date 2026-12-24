@@ -51,7 +51,6 @@ def ensure_office_profile_defaults():
     defaults = {
         "base_url": "https://ircarpet-r.abramad.cloud",
         "employee_report_path": "/DataSources/009_EmployeeStatusList",
-        "employee_report_title": "",
         "organization_report_path": "/DataSources/008_organizational_structure_tree",
         "organization_report_title": "OrganizationalPostJobs",
         "email_domain": "ircarpet-r.com",
@@ -76,13 +75,13 @@ def ensure_office_profile_defaults():
     # administrator's custom report path or title must remain untouched.
     if settings.get("employee_report_path") == "/DataSources/007_ActiveEmployeeList":
         values["employee_report_path"] = "/DataSources/009_EmployeeStatusList"
-    if (
-        settings.get("employee_report_path") == "/DataSources/007_ActiveEmployeeList"
-        and settings.get("employee_report_title") == "ActiveEmployees"
-    ):
-        # The expanded report has a renamed section. Test Report / the sync
-        # resolver discovers the unique section title from the live response.
-        values["employee_report_title"] = ""
+    if settings.get("employee_report_path") in (
+        "/DataSources/007_ActiveEmployeeList",
+        "/DataSources/009_EmployeeStatusList",
+    ) and settings.get("employee_report_title") in (None, "", "ActiveEmployees"):
+        # The expanded report's verified section includes new hires and exits.
+        # Preserve explicitly configured titles for other report profiles.
+        values["employee_report_title"] = "EmployeeStatuses"
     if not settings.get("inactive_status_values") or settings.get("inactive_status_values") == "[]":
         values["inactive_status_values"] = '["غیر فعال"]'
     # The expanded status report marks new hires as "جدید" (state 1). Migrate

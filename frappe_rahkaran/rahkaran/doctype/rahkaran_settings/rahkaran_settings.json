@@ -30,7 +30,7 @@
   {"fieldname": "last_error", "fieldtype": "Small Text", "label": "Last Error", "read_only": 1},
   {"fieldname": "report_section", "fieldtype": "Section Break", "label": "Reporting and Synchronization Mapping"},
   {"default": "/DataSources/009_EmployeeStatusList", "fieldname": "employee_report_path", "fieldtype": "Data", "label": "Employee Report Path", "reqd": 1},
-  {"default": "", "fieldname": "employee_report_title", "fieldtype": "Data", "label": "Employee Report Section Title"},
+  {"default": "EmployeeStatuses", "fieldname": "employee_report_title", "fieldtype": "Data", "label": "Employee Report Section Title"},
   {"default": "Not Checked", "fieldname": "employee_report_status", "fieldtype": "Select", "label": "Employee Report Status", "options": "Not Checked\nVerified\nChanged\nFailed\nIncomplete", "read_only": 1},
   {"fieldname": "employee_report_validated_at", "fieldtype": "Datetime", "label": "Employee Report Last Validated", "read_only": 1},
   {"fieldname": "advanced_section", "fieldtype": "Section Break", "label": "Advanced Settings", "collapsible": 1},

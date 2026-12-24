@@ -180,11 +180,23 @@ class TestOrganizationPersistence(FrappeTestCase):
         self.assertEqual(settings.mapping_defaults_version, 4)
         self.assertEqual(settings.active_status_values, '["فعال", "جدید"]')
         self.assertEqual(settings.employee_report_path, "/DataSources/009_EmployeeStatusList")
-        self.assertEqual(settings.employee_report_title, "")
+        self.assertEqual(settings.employee_report_title, "EmployeeStatuses")
         self.assertEqual(settings.inactive_status_values, '["غیر فعال"]')
         self.assertEqual(employee_mapping["gender"], "gender")
         self.assertEqual(employee_mapping["gender_title"], "genderTitle")
         self.assertEqual(employee_mapping["date_of_birth"], "birthDatePersian")
+
+    def test_profile_preserves_custom_employee_report(self):
+        settings = frappe.get_single("Rahkaran Settings")
+        settings.db_set(
+            {"employee_report_path": "/DataSources/CustomEmployees",
+             "employee_report_title": "CustomSection"},
+            update_modified=False,
+        )
+        ensure_office_profile_defaults()
+        settings = frappe.get_single("Rahkaran Settings")
+        self.assertEqual(settings.employee_report_path, "/DataSources/CustomEmployees")
+        self.assertEqual(settings.employee_report_title, "CustomSection")
 
     def test_profile_repairs_only_known_corrupted_cost_center_pattern(self):
         from frappe_rahkaran.sync.organization_persistence import DEFAULT_COST_CENTER_CODE_PATTERN
