@@ -10,6 +10,7 @@ from frappe.utils import now_datetime
 
 from frappe_rahkaran.reporting.report_client import read_report
 from frappe_rahkaran.sync.dates import parse_report_date
+from frappe_rahkaran.sync.exit_history import collect_exit_history, serialize_exit_history
 from frappe_rahkaran.sync.mappings import (
     BRANCH_COST_CENTER_MAPPING_DEFAULTS,
     EMPLOYEE_REPORT_MAPPING_DEFAULTS,
@@ -2449,6 +2450,40 @@ def run_sync(dry_run=False, retry_of=None, lock_token=None):
         employee_counts["employees_deactivated"] = _deactivate_missing(
             settings, records_read, snapshot_ids, employee_counts, bool(dry_run)
         )
+        exit_history_json = None
+        if not dry_run:
+            try:
+                history_mapping = _mapping(
+                    settings, "employee", EMPLOYEE_FIELDS, employee_section["columns"],
+                    required=("employee_id", "employee_status"),
+                )
+                if history_mapping.get("inactive_date") in {
+                    column.get("name") for column in employee_section["columns"]
+                    if isinstance(column, dict)
+                }:
+                    history = collect_exit_history(
+                        settings, employee_section, history_mapping,
+                        _json_values(
+                            _setting(settings, "inactive_status_values"),
+                            _("Inactive Status Values"),
+                        ),
+                    )
+                    exit_history_json = serialize_exit_history(history)
+                    if history["invalid_dates"]:
+                        schema_warnings.append(
+                            _(
+                                "Some inactive records have no valid exit date "
+                                "and are excluded from exit history."
+                            )
+                        )
+                    if history["date_mismatches"]:
+                        schema_warnings.append(
+                            _("Some recorded Employee exit dates differ from Rahkaran.")
+                        )
+            except (TypeError, ValueError):
+                schema_warnings.append(
+                    _("Exit history could not be refreshed because the source snapshot is invalid.")
+                )
         ended = now_datetime()
         warnings = sorted(
             set(employee_counts["warnings"])
@@ -2509,6 +2544,7 @@ def run_sync(dry_run=False, retry_of=None, lock_token=None):
         )
         _save_log(
             log,
+            exit_history_json=exit_history_json,
             status=run_status,
             ended_at=ended,
             duration_ms=duration_ms,

@@ -605,3 +605,7 @@
 "Could not queue the synchronization.","همگام‌سازی در صف اجرا قرار نگرفت.",""
 "The background task ended without a synchronization result.","اجرای پس‌زمینه بدون ثبت نتیجهٔ همگام‌سازی پایان یافت.",""
 "Invalid Rahkaran synchronization job.","شناسهٔ اجرای همگام‌سازی راهکاران نامعتبر است.",""
+"Historical Exit Counts","تعداد خروج‌های تاریخی به تفکیک ماه",""
+"Some inactive records have no valid exit date and are excluded from exit history.","برخی کارکنان غیرفعال تاریخ خروج معتبر ندارند و در آمار خروج تاریخی لحاظ نشده‌اند.",""
+"Exit history could not be refreshed because the source snapshot is invalid.","به دلیل نامعتبر بودن داده‌های منبع، آمار خروج تاریخی به‌روزرسانی نشد.",""
+"Some recorded Employee exit dates differ from Rahkaran.","برخی تاریخ‌های خروج ثبت‌شده در کارکنان با راهکاران متفاوت است.",""
