@@ -30,9 +30,11 @@ RUN cd apps/frappe \
     && cd ../.. \
     && test -d sites/assets \
     && ./env/bin/python /tmp/rahkaran-build/merge_asset_manifest.py \
-    && cp sites/assets/assets.json assets/assets.json \
-    && cp sites/assets/assets-rtl.json assets/assets-rtl.json \
-    && rm -rf sites/assets \
+    && if ! test sites/assets -ef assets; then \
+        cp sites/assets/assets.json assets/assets.json \
+        && cp sites/assets/assets-rtl.json assets/assets-rtl.json \
+        && rm -rf sites/assets; \
+       fi \
     && test -f assets/frappe_rahkaran/js/rahkaran_settings.js \
     && test -f assets/assets.json \
     && test -f assets/assets-rtl.json \
