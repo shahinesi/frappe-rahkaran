@@ -1347,6 +1347,7 @@ def sync_employee_organization(
             fields=[
                 "name",
                 "employee_number",
+                "status",
                 "department",
                 "designation",
                 "branch",
@@ -1415,6 +1416,10 @@ def sync_employee_organization(
             )
             continue
         employee = matches[0]
+        # Preserve the last HR assignment for an exited employee.
+        if employee.get("status") in {"Inactive", "Left", "Suspended"}:
+            result["employees_organization_skipped"] += 1
+            continue
         if not row_name:
             row_name = employee.employee_name
 
@@ -2206,6 +2211,8 @@ def _reconcile_approver_roles(user_name, desired_roles, marker, *, dry_run=False
         return result
     try:
         user = frappe.get_doc("User", user_name)
+        if not user.enabled:
+            return result
         try:
             managed = set(json.loads(user.get(marker) or "[]"))
         except (TypeError, ValueError):

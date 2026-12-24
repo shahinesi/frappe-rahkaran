@@ -684,12 +684,16 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
             }
         ).insert(ignore_permissions=True)
 
+        user.add_roles("Employee")
+        original_roles = {row.role for row in user.roles}
         result = _upsert_user(
             self.national_id, "Test Employee", None, "Inactive", self.settings, False
         )[1]
         self.assertEqual(result, "updated_inactive")
         self.assertEqual(frappe.db.get_value("User", user.name, "enabled"), 0)
         self.assertEqual(frappe.db.get_value("User", user.name, USER_DISABLED_BY_SYNC_FIELD), 1)
+        user.reload()
+        self.assertEqual({row.role for row in user.roles}, original_roles)
 
         result = _upsert_user(
             self.national_id, "Test Employee", None, "Active", self.settings, False
@@ -698,6 +702,7 @@ class TestRahkaranEmployeeSync(FrappeTestCase):
         user.reload()
         self.assertEqual(user.enabled, 1)
         self.assertEqual(user.get(USER_DISABLED_BY_SYNC_FIELD), 0)
+        self.assertEqual({row.role for row in user.roles}, original_roles)
 
     def test_manual_status_change_clears_sync_disable_marker_and_is_not_reversed(self):
         user = frappe.get_doc(

@@ -386,8 +386,10 @@ def _upsert_pending_employee_user(values, settings, dry_run, counts, *, force_in
     if user_name:
         if user_result != "linked_existing":
             _record_mobile_conflict(values, user_name, values.get("mobile_no"), counts)
-        if user_result != "linked_existing" and "Rahkaran Employee" in set(
-            frappe.get_roles(user_name)
+        if (
+            values.get("status") != "Inactive"
+            and user_result != "linked_existing"
+            and "Rahkaran Employee" in set(frappe.get_roles(user_name))
         ):
             frappe.db.savepoint("rahkaran_pending_user_role")
             try:
@@ -973,15 +975,27 @@ def _managed_user(user_name):
 
 def _save_user_from_sync(doc):
     """Save a User while marking enabled-state changes as integration-owned."""
+    was_enabled = frappe.db.get_value("User", doc.name, "enabled")
     previous = getattr(frappe.flags, "rahkaran_user_sync", False)
     previous_mobile = getattr(frappe.flags, "rahkaran_mobile_sync", False)
     frappe.flags.rahkaran_user_sync = True
     frappe.flags.rahkaran_mobile_sync = True
     try:
         doc.save(ignore_permissions=True)
+        if was_enabled and not doc.enabled:
+            # clear_sessions commits internally. Preserve the row savepoints.
+            user_name = doc.name
+            frappe.db.after_commit.add(lambda: _clear_disabled_user_sessions(user_name))
     finally:
         frappe.flags.rahkaran_user_sync = previous
         frappe.flags.rahkaran_mobile_sync = previous_mobile
+
+
+def _clear_disabled_user_sessions(user_name):
+    from frappe.sessions import clear_sessions
+
+    if frappe.db.get_value("User", user_name, "enabled") == 0:
+        clear_sessions(user=user_name, force=True)
 
 
 def _save_employee_from_sync(doc, values):
@@ -1136,6 +1150,8 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
                     if doc.get(USER_DISABLED_BY_SYNC_FIELD)
                     else (user_name, "pending_activation")
                 )
+            if status != "Active":
+                return user_name, "updated" if doc.enabled else "unchanged"
             changed = bool(full_name and doc.full_name != full_name)
             if not _user_mobile_conflict(mobile, user_name):
                 changed = (
@@ -1158,6 +1174,14 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
         if not _managed_user(user_name):
             # Reuse an exact, non-privileged identity without taking control of its profile.
             return doc.name, "linked_existing"
+        # Preserve the profile and roles when suspending access.
+        if not active:
+            if doc.enabled:
+                doc.enabled = 0
+                doc.set(USER_DISABLED_BY_SYNC_FIELD, 1)
+                _save_user_from_sync(doc)
+                return doc.name, "updated_inactive"
+            return doc.name, "unchanged"
         changed = False
         if full_name and doc.full_name != full_name:
             doc.first_name = full_name
@@ -1175,15 +1199,6 @@ def _upsert_user(national_id, full_name, mobile, status, settings, dry_run):
             doc, "mobile_no", USER_MOBILE_MANAGED_FIELD, mobile
         ):
             changed = True
-        if not active:
-            if doc.enabled:
-                doc.enabled = 0
-                doc.set(USER_DISABLED_BY_SYNC_FIELD, 1)
-                changed = True
-            if changed:
-                _save_user_from_sync(doc)
-                return doc.name, "updated_inactive"
-            return doc.name, "unchanged"
         # Re-enable only an account whose disabled state this integration owns.
         if not doc.enabled:
             if not doc.get(USER_DISABLED_BY_SYNC_FIELD):
@@ -1519,14 +1534,19 @@ def _sync_employees(settings, section, organization, dry_run):
             warnings.add(_("Some Employee Designations could not be resolved."))
         designation_mapping_issues = []
         try:
-            data = _employee_values(
-                values,
-                settings,
-                values["status"],
-                dry_run=dry_run,
-                organization=organization,
-                designation_issues=designation_mapping_issues,
-            )
+            if existing_name and values["status"] == "Inactive":
+                data = {"status": "Inactive"}
+                if values.get("inactive_date"):
+                    data["relieving_date"] = values["inactive_date"]
+            else:
+                data = _employee_values(
+                    values,
+                    settings,
+                    values["status"],
+                    dry_run=dry_run,
+                    organization=organization,
+                    designation_issues=designation_mapping_issues,
+                )
         except Exception as exc:
             _upsert_pending_employee_user(values, settings, dry_run, counts)
             counts["records_skipped"] += 1
@@ -1596,15 +1616,16 @@ def _sync_employees(settings, section, organization, dry_run):
                 employee_changed = employee_changed or (
                     current_employee.get(EMPLOYEE_EXTERNAL_ID) != employee_id
                 )
-                employee_changed = (
-                    _apply_source_mobile(
-                        current_employee,
-                        "cell_number",
-                        EMPLOYEE_MOBILE_MANAGED_FIELD,
-                        values.get("mobile_no"),
+                if values["status"] != "Inactive":
+                    employee_changed = (
+                        _apply_source_mobile(
+                            current_employee,
+                            "cell_number",
+                            EMPLOYEE_MOBILE_MANAGED_FIELD,
+                            values.get("mobile_no"),
+                        )
+                        or employee_changed
                     )
-                    or employee_changed
-                )
             else:
                 employee_changed = False
             if national_id not in (None, ""):
@@ -1676,7 +1697,7 @@ def _sync_employees(settings, section, organization, dry_run):
                 for part in (doc.get("first_name"), doc.get("middle_name"), doc.get("last_name"))
                 if part
             )
-        mobile_changed = _apply_source_mobile(
+        mobile_changed = values["status"] != "Inactive" and _apply_source_mobile(
             doc,
             "cell_number",
             EMPLOYEE_MOBILE_MANAGED_FIELD,
@@ -1795,7 +1816,9 @@ def _sync_employees(settings, section, organization, dry_run):
         if user_name and user_result != "linked_existing":
             _record_mobile_conflict(values, user_name, mobile, counts)
 
-        if user_name and not doc.user_id:
+        if user_name and not doc.user_id and values["status"] == "Inactive":
+            doc.db_set("user_id", user_name, update_modified=True)
+        elif user_name and not doc.user_id:
             doc.user_id = user_name
             frappe.db.savepoint("rahkaran_employee_user_link")
             try:
@@ -1837,7 +1860,7 @@ def _sync_employees(settings, section, organization, dry_run):
 
     if not dry_run:
         for employee_id, manager_id in manager_graph.items():
-            if not manager_id:
+            if not manager_id or values_by_employee_id[employee_id]["status"] == "Inactive":
                 continue
             employee_name = frappe.db.get_value(
                 "Employee", {EMPLOYEE_EXTERNAL_ID: employee_id}, "name"
@@ -1933,8 +1956,7 @@ def _deactivate_missing(settings, records_read, snapshot_ids, counts, dry_run):
         if record.get(EMPLOYEE_EXTERNAL_ID) in snapshot_ids:
             continue
         employee = frappe.get_doc("Employee", record.name)
-        employee.status = "Inactive"
-        employee.save(ignore_permissions=True)
+        _save_employee_from_sync(employee, {"status": "Inactive"})
         if record.user_id and _managed_user(record.user_id):
             user = frappe.get_doc("User", record.user_id)
             if user.enabled:
