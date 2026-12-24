@@ -64,6 +64,7 @@ def configure_workforce_localization():
         raise ValueError("The custom workforce dashboard is missing or ambiguous")
     _backfill_exit_days()
     refresh_workforce_query()
+    _localize_movement_queries(workbook)
     charts = frappe.get_all(
         "Insights Chart v3", filters={"workbook": workbook, "is_standard": 0}, fields=["name"]
     )
@@ -80,7 +81,30 @@ def configure_workforce_localization():
     dashboard.title = "منابع انسانی"
     dashboard.items = json.dumps(items, ensure_ascii=False)
     dashboard.save(ignore_permissions=True)
+    link_workforce_dashboard()
     return dashboard.name
+
+
+def _localize_movement_queries(workbook):
+    """Translate display values only in the approved dashboard's query copy."""
+    for query in frappe.get_all(
+        "Insights Query v3", filters={"workbook": workbook}, fields=["name"]
+    ):
+        doc = frappe.get_doc("Insights Query v3", query.name)
+        operations = json.loads(doc.operations or "[]")
+        changed = False
+        for operation in operations:
+            if operation.get("type") != "mutate" or operation.get("new_name") != "movement":
+                continue
+            expression = operation.get("expression") or {}
+            for source, translation in (("Joined", "استخدام"), ("Left", "خروج")):
+                if expression.get("expression") == f"ibis.literal('{source}')":
+                    expression["expression"] = f"ibis.literal('{translation}')"
+                    changed = True
+        if changed:
+            doc.operations = json.dumps(operations, ensure_ascii=False)
+            doc.execute(force=True, page_size=1, import_if_not_exists=False)
+            doc.save(ignore_permissions=True)
 
 
 def _backfill_exit_days():
@@ -129,3 +153,21 @@ def workforce_dashboard_onload(doc, method=None):
     )
     if len(dashboards) == 1:
         doc.set_onload("island", {"name": "insights.dashboard", "props": {"dashboard": dashboards[0]}})
+
+
+def link_workforce_dashboard():
+    """Point the Desk's Insights link at the approved copy, preserving standard content."""
+    workbook = frappe.db.get_value("Insights Workbook", {"title": WORKBOOK_TITLE}, "name")
+    if not workbook or frappe.db.get_value("Insights Workbook", workbook, "is_standard"):
+        return
+    dashboards = frappe.get_all(
+        "Insights Dashboard v3",
+        filters={"workbook": workbook, "is_standard": 0, "title": "منابع انسانی"},
+        pluck="name",
+    )
+    if len(dashboards) != 1:
+        return
+    current = frappe.db.get_value("Dashboard", "Human Resource", "insights_dashboard")
+    if current in ("human-resource", dashboards[0]):
+        frappe.db.set_value("Dashboard", "Human Resource", "insights_dashboard", dashboards[0],
+                            update_modified=False)
