@@ -174,10 +174,12 @@ def after_migrate():
         from frappe_rahkaran.reporting.workforce_localization import (
             fix_workforce_exit_series,
             link_workforce_dashboard,
+            refresh_exit_department_query,
         )
 
         link_workforce_dashboard()
         fix_workforce_exit_series()
+        refresh_exit_department_query()
     backfill_organization_source_order()
     if frappe.db.exists("DocType", "Issue"):
         ensure_employee_issue_role()

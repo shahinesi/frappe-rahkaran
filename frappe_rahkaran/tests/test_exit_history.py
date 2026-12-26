@@ -58,3 +58,20 @@ class TestExitHistory(unittest.TestCase):
         )
         self.assertEqual(result["invalid_dates"], 1)
         self.assertEqual(result["months"], {})
+
+    def test_historical_exits_keep_source_departments(self):
+        mapping = {**self.mapping, "department_id": "departmentId", "department_name": "departmentTitle"}
+        rows = [
+            {"id": 1, "stateTitle": "Inactive", "inactiveDate": "2026-06-22",
+             "departmentId": 10, "departmentTitle": "فروش"},
+            {"id": 2, "stateTitle": "Inactive", "inactiveDate": "2026-06-22",
+             "departmentId": 20, "departmentTitle": "فروش"},
+            {"id": 3, "stateTitle": "Inactive", "inactiveDate": "2026-06-22"},
+            {"id": 4, "stateTitle": "Inactive", "inactiveDate": "2026-06-22",
+             "departmentId": 10, "departmentTitle": "فروش"},
+        ]
+        result = build_exit_history(rows, mapping, {"inactive"}, {"4": {"2026-06-22"}}, "Company")
+        groups = result["not_in_employee_departments"]
+        self.assertEqual(sum(r["count"] for r in groups), 3)
+        self.assertEqual({r["department_id"] for r in groups}, {"10", "20", ""})
+        self.assertEqual(len({r["department_title"] for r in groups}), 3)

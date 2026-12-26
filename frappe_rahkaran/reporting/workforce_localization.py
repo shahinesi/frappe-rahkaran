@@ -178,27 +178,25 @@ FROM employed e JOIN ranked r ON r.company = e.company AND r.department_name = e
     dashboard.save(ignore_permissions=True)
 
 
-def _configure_exit_totals(workbook, dashboard_name):
-    """Include aggregate-only source exits without inventing Employee records."""
-    title = "خروج‌های ثبت‌شده و تاریخی"
-    names = frappe.get_all(
-        "Insights Query v3", filters={"workbook": workbook, "title": title}, pluck="name"
-    )
-    if len(names) > 1:
-        raise ValueError("The workforce exit query is ambiguous")
-    query = frappe.get_doc("Insights Query v3", names[0]) if names else frappe.new_doc("Insights Query v3")
-    query.title = title
-    query.workbook = workbook
-    query.use_live_connection = 1
-    query.is_builder_query = 0
-    query.is_script_query = 0
-    query.is_native_query = 1
+def _exit_totals_sql():
     sql = """
 SELECT e.name, e.employee_name, COALESCE(d.department_name, 'نامشخص') AS department_name,
        e.designation, e.date_of_joining, e.relieving_date, e.company, 1 AS exit_count
 FROM `tabEmployee` e
 LEFT JOIN `tabDepartment` d ON d.name = e.department
 WHERE e.relieving_date IS NOT NULL
+UNION ALL
+SELECT NULL, NULL, COALESCE(NULLIF(j.department_name, ''), 'نامشخص'), NULL, NULL, j.day,
+       JSON_UNQUOTE(JSON_EXTRACT(h.history, '$.company')), j.exit_count
+FROM (
+    SELECT exit_history_json AS history FROM `tabRahkaran Sync Log`
+    WHERE dry_run = 0 AND status IN ('Success', 'No Changes', 'Partial Success')
+      AND exit_history_json IS NOT NULL AND exit_history_json != ''
+    ORDER BY creation DESC LIMIT 1
+) h
+CROSS JOIN JSON_TABLE(h.history, '$.not_in_employee_departments[*]' COLUMNS(
+    day DATE PATH '$.day', department_name VARCHAR(255) PATH '$.department_title',
+    exit_count INT PATH '$.count')) j
 UNION ALL
 SELECT NULL, NULL, 'نامشخص', NULL, NULL, j.day,
        JSON_UNQUOTE(JSON_EXTRACT(h.history, '$.company')),
@@ -212,6 +210,7 @@ FROM (
 ) h
 CROSS JOIN JSON_TABLE(JSON_KEYS(JSON_EXTRACT(h.history, '$.not_in_employee_days')),
                       '$[*]' COLUMNS(day DATE PATH '$')) j
+WHERE JSON_CONTAINS_PATH(h.history, 'one', '$.not_in_employee_departments') = 0
 """.strip()
     # Insights' localized calendar can start a year in Farvardin. ERPNext's
     # configured Fiscal Year is authoritative for this particular card.
@@ -228,6 +227,25 @@ WHERE x.relieving_date <= CURRENT_DATE AND EXISTS (
                         AND fc.company = x.company))
 )
 """.strip()
+    return sql
+
+
+def _configure_exit_totals(workbook, dashboard_name):
+    """Include aggregate-only source exits without inventing Employee records."""
+    title = "خروج‌های ثبت‌شده و تاریخی"
+    names = frappe.get_all(
+        "Insights Query v3", filters={"workbook": workbook, "title": title}, pluck="name"
+    )
+    if len(names) > 1:
+        raise ValueError("The workforce exit query is ambiguous")
+    query = frappe.get_doc("Insights Query v3", names[0]) if names else frappe.new_doc("Insights Query v3")
+    query.title = title
+    query.workbook = workbook
+    query.use_live_connection = 1
+    query.is_builder_query = 0
+    query.is_script_query = 0
+    query.is_native_query = 1
+    sql = _exit_totals_sql()
     query.operations = json.dumps([{"type": "sql", "data_source": "Site DB", "raw_sql": sql}],
                                   ensure_ascii=False)
     query.save(ignore_permissions=True)
@@ -263,6 +281,25 @@ WHERE x.relieving_date <= CURRENT_DATE AND EXISTS (
                 item["links"][chart.name] = f"`{query.name}`.`company`"
     dashboard.items = json.dumps(items, ensure_ascii=False)
     dashboard.save(ignore_permissions=True)
+
+
+def refresh_exit_department_query():
+    """Update only the existing custom exit query after an app migration."""
+    workbook = frappe.db.get_value("Insights Workbook", {"title": WORKBOOK_TITLE}, ["name", "is_standard"], as_dict=True)
+    if not workbook or workbook.is_standard:
+        return
+    names = frappe.get_all("Insights Query v3", filters={
+        "workbook": workbook.name, "title": "خروج‌های ثبت‌شده و تاریخی"
+    }, pluck="name")
+    if len(names) != 1:
+        return
+    query = frappe.get_doc("Insights Query v3", names[0])
+    operations = json.dumps([{"type": "sql", "data_source": "Site DB", "raw_sql": _exit_totals_sql()}], ensure_ascii=False)
+    if query.operations == operations:
+        return
+    query.operations = operations
+    query.save(ignore_permissions=True)
+    query.execute(force=True, page_size=1, import_if_not_exists=False)
 
 
 def _localize_movement_queries(workbook):
