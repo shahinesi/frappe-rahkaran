@@ -339,7 +339,7 @@ def _backfill_exit_days():
     if not log_name:
         raise ValueError("A successful source snapshot is required")
     previous = json.loads(frappe.db.get_value("Rahkaran Sync Log", log_name, "exit_history_json"))
-    if "not_in_employee_days" in previous:
+    if "not_in_employee_departments" in previous:
         return
     settings = frappe.get_single("Rahkaran Settings")
     section = _read_section(settings, "employee")
