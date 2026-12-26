@@ -1,0 +1,10 @@
+/* Loaded inside the dashboard island. The font face is supplied by Desk. */
+.frappe-island-root,
+.frappe-island-portal,
+.frappe-island-root svg text,
+.frappe-island-portal svg text,
+.frappe-island-root [role="tooltip"],
+.frappe-island-portal [role="tooltip"] {
+	font-family: "Vazirmatn", sans-serif !important;
+	font-feature-settings: "ss01" !important;
+}

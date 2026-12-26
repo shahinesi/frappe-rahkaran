@@ -9,7 +9,10 @@ required_apps = ["erpnext", "hrms"]
 
 # Register the existing Rahkaran Tree View ordering without changing HRMS's
 # saved Tree/Columns preference.
-app_include_js = ["/assets/frappe_rahkaran/js/rahkaran_organization_tree.js"]
+app_include_js = [
+    "/assets/frappe_rahkaran/js/rahkaran_organization_tree.js",
+    "/assets/frappe_rahkaran/js/workforce_dashboard_typography.js",
+]
 
 override_whitelisted_methods = {
     "hrms.hr.page.organizational_chart.organizational_chart.get_children": (
