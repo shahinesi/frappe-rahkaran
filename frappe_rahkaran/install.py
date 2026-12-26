@@ -171,9 +171,13 @@ def after_install():
 def after_migrate():
     """Keep app metadata and singleton settings initialized after migrations."""
     if frappe.db.exists("DocType", "Insights Dashboard v3"):
-        from frappe_rahkaran.reporting.workforce_localization import link_workforce_dashboard
+        from frappe_rahkaran.reporting.workforce_localization import (
+            fix_workforce_exit_series,
+            link_workforce_dashboard,
+        )
 
         link_workforce_dashboard()
+        fix_workforce_exit_series()
     backfill_organization_source_order()
     if frappe.db.exists("DocType", "Issue"):
         ensure_employee_issue_role()

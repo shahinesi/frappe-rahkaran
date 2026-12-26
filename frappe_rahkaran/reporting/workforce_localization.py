@@ -51,6 +51,38 @@ def _localized_config(value, parent=None):
     return result
 
 
+def positive_exit_series(config):
+    """Keep exits as counts rather than negative values in the monthly chart."""
+    for series in (config.get("y_axis") or {}).get("series") or []:
+        measure = series.get("measure") or {}
+        expression = measure.get("expression") or {}
+        if expression.get("type") == "expression" and expression.get("expression") == "0 - sum(left)":
+            expression["expression"] = "sum(left)"
+            return True
+    return False
+
+
+def fix_workforce_exit_series():
+    """Repair only the approved custom chart, leaving standard Insights intact."""
+    workbook = frappe.db.get_value("Insights Workbook", {"title": WORKBOOK_TITLE}, "name")
+    if not workbook or frappe.db.get_value("Insights Workbook", workbook, "is_standard"):
+        return
+    charts = frappe.get_all(
+        "Insights Chart v3",
+        filters={"workbook": workbook, "is_standard": 0,
+                 "title": ["in", ["Active Employees, New Hires and Exits by Month",
+                                   CHART_TITLES["Active Employees, New Hires and Exits by Month"]]]},
+        pluck="name",
+    )
+    if len(charts) != 1:
+        return
+    chart = frappe.get_doc("Insights Chart v3", charts[0])
+    config = json.loads(chart.config or "{}")
+    if positive_exit_series(config):
+        chart.config = json.dumps(config, ensure_ascii=False)
+        chart.save(ignore_permissions=True)
+
+
 def configure_workforce_localization():
     """Update only the approved custom copy; never edit standard Insights records."""
     frappe.only_for("System Manager")
@@ -72,6 +104,11 @@ def configure_workforce_localization():
     )
     for row in charts:
         chart = frappe.get_doc("Insights Chart v3", row.name)
+        if chart.title in ("Active Employees, New Hires and Exits by Month",
+                           CHART_TITLES["Active Employees, New Hires and Exits by Month"]):
+            config = json.loads(chart.config or "{}")
+            positive_exit_series(config)
+            chart.config = json.dumps(config, ensure_ascii=False)
         chart.title = CHART_TITLES.get(chart.title, chart.title)
         chart.config = json.dumps(_localized_config(json.loads(chart.config or "{}")), ensure_ascii=False)
         chart.save(ignore_permissions=True)
