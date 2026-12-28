@@ -14,7 +14,12 @@ app_include_js = [
     "/assets/frappe_rahkaran/js/workforce_dashboard_typography.js",
 ]
 
+override_doctype_class = {"HD Ticket": "frappe_rahkaran.helpdesk_participants.ParticipantHDTicket"}
+
 override_whitelisted_methods = {
+    "helpdesk.helpdesk.doctype.hd_ticket.api.get_one": (
+        "frappe_rahkaran.helpdesk_participants.get_ticket_for_participant"
+    ),
     "hrms.hr.page.organizational_chart.organizational_chart.get_children": (
         "frappe_rahkaran.api.get_organizational_chart_children"
     ),
@@ -76,6 +81,10 @@ has_permission = {
 }
 
 doc_events = {
+    "Communication": {
+        "after_insert": "frappe_rahkaran.helpdesk_participants.share_ticket_with_recipients",
+        "on_update": "frappe_rahkaran.helpdesk_participants.share_ticket_with_recipients",
+    },
     "Dashboard": {
         "onload": "frappe_rahkaran.reporting.workforce_localization.workforce_dashboard_onload",
     },

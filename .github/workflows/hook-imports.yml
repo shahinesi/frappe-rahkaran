@@ -1,0 +1,19 @@
+name: Hook imports
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tracked hook targets
+        run: python3 docker/check_hook_imports.py --require-tracked
+      - name: Test release guard
+        run: python3 -m unittest discover -s tests

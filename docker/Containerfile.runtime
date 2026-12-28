@@ -13,11 +13,15 @@ ARG RAHKARAN_COMMIT
 USER frappe
 WORKDIR /home/frappe/frappe-bench
 
+COPY --chown=frappe:frappe docker/check_hook_imports.py /tmp/check_rahkaran_hook_imports.py
+
 RUN test -n "${RAHKARAN_COMMIT}" \
     && git -C apps/frappe_rahkaran fetch --depth 1 "https://github.com/shahinesi/frappe-rahkaran.git" "${RAHKARAN_BRANCH}" \
     && test "$(git -C apps/frappe_rahkaran rev-parse FETCH_HEAD)" = "${RAHKARAN_COMMIT}" \
     && git -C apps/frappe_rahkaran checkout --detach "${RAHKARAN_COMMIT}" \
-    && test "$(git -C apps/frappe_rahkaran rev-parse HEAD)" = "${RAHKARAN_COMMIT}"
+    && test "$(git -C apps/frappe_rahkaran rev-parse HEAD)" = "${RAHKARAN_COMMIT}" \
+    && ./env/bin/python /tmp/check_rahkaran_hook_imports.py --root apps/frappe_rahkaran --require-tracked --runtime \
+    && rm /tmp/check_rahkaran_hook_imports.py
 
 RUN mkdir -p /tmp/rahkaran-build \
     && cp assets/assets.json /tmp/rahkaran-build/base-assets.json \
@@ -54,6 +58,8 @@ ARG RAHKARAN_REPOSITORY=https://github.com/shahinesi/frappe-rahkaran.git
 USER frappe
 WORKDIR /home/frappe/frappe-bench
 
+COPY --chown=frappe:frappe docker/check_hook_imports.py /tmp/check_rahkaran_hook_imports.py
+
 # HRMS is supplied as a local BuildKit named context pinned to HRMS_COMMIT.
 # Copy only its app/package sources; repository credentials and .git metadata do
 # not enter the image. Files are owned by frappe for pip and asset builds.
@@ -81,6 +87,8 @@ RUN test -n "${HRMS_COMMIT}" \
     && git -C apps/frappe_rahkaran checkout --detach "${RAHKARAN_COMMIT}" \
     && test "$(git -C apps/frappe_rahkaran rev-parse HEAD)" = "${RAHKARAN_COMMIT}" \
     && env/bin/python -m pip install --no-deps --editable apps/frappe_rahkaran \
+    && ./env/bin/python /tmp/check_rahkaran_hook_imports.py --root apps/frappe_rahkaran --require-tracked --runtime \
+    && rm /tmp/check_rahkaran_hook_imports.py \
     && rm -f /tmp/rahkaran-build/hrms-source-commit
 
 RUN grep -qxF hrms sites/apps.txt || printf 'hrms\n' >> sites/apps.txt

@@ -50,3 +50,36 @@ docker buildx build --load \
 
 Keep site data, credentials, database configuration, and runtime secrets in the
 site's existing Frappe configuration. They are not build inputs.
+
+## بررسی Hook پیش از انتشار
+
+هر دو هدف ساخت ایمیج، فایل‌های ارجاع‌شده در Hookهای اپ را با Git تطبیق
+می‌دهند و در محیط Python همان ایمیج، آن‌ها را Import می‌کنند. در صورت نبود
+ماژول یا تابع، ساخت متوقف می‌شود. بررسی مستقل در ریشهٔ مخزن
+
+```sh
+python3 docker/check_hook_imports.py --require-tracked
+python3 -m unittest discover -s tests
+```
+
+در Bench آزمایشی، بررسی Import را با Python همان Bench و گزینهٔ `--runtime`
+اجرا کنید. پس از استقرار، باز شدن فهرست و جزئیات تیکت را با حساب کاربری
+مجاز بررسی کنید. بررسی Import به‌تنهایی صحت مجوزها را تضمین نمی‌کند.
+
+## بازیابی خطای ModuleNotFoundError در Production
+
+اگر خطا به `frappe_rahkaran.helpdesk_participants` اشاره دارد، ابتدا شناسهٔ
+ایمیج و Commit اپ را در سرویس‌های backend و worker بررسی کنید. در محیط
+Python کانتینر backend می‌توان Import را بدون تغییر داده بررسی کرد
+
+```sh
+./env/bin/python -c 'import frappe_rahkaran.helpdesk_participants'
+```
+
+ایمیج اصلاح‌شده را با Commit شامل هر دو فایل `hooks.py` و
+`helpdesk_participants.py` بسازید و ابتدا روی Stage بررسی کنید. برای بازیابی
+فوری، در صورت نیاز از آخرین ایمیج سالم و سازگار طبق روال استقرار استفاده کنید.
+همهٔ سرویس‌های Python باید از نسخهٔ هماهنگ استفاده کنند. پس از استقرار، کش
+سایت را با `bench --site <site> clear-cache` پاک و سرویس‌های مربوط را از
+طریق ابزار استقرار ری‌استارت کنید. برای این خطای Import به تغییر دیتابیس یا
+Migration نیاز نیست.
