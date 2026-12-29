@@ -15,20 +15,27 @@ def check_release_acceptance():
     if frappe.local.site != "office-staging.localhost":
         frappe.throw("Staging only")
     from helpdesk.utils import is_agent
-    from helpdesk.helpdesk.doctype.hd_ticket.api import get_one
+    method = "helpdesk.helpdesk.doctype.hd_ticket.api.get_one"
+    resolved = frappe.override_whitelisted_method(method)
+    assert resolved == "frappe_rahkaran.helpdesk_participants.get_ticket_for_participant"
+    get_one = frappe.get_attr(resolved)
 
     original_user = frappe.session.user
     try:
         frappe.set_user("Administrator")
-        users = frappe.get_all("User", filters={"enabled": 1, "user_type": "System User"},
-                               fields=["name", "email"], limit_page_length=100)
-        users = [u for u in users if u.name not in ("Administrator", "Guest")
-                 and u.email and not is_agent(u.name)]
-        if len(users) < 3:
-            frappe.throw("Three enabled non-agent staging users are required")
-        creator, participant, outsider = users[:3]
+        from uuid import uuid4
+
+        def test_user():
+            email = f"participant-{uuid4().hex}@example.com"
+            return frappe.get_doc({
+                "doctype": "User", "email": email, "first_name": "Participant test",
+                "send_welcome_email": 0, "roles": [{"role": "HD Customer"}],
+            }).insert(ignore_permissions=True)
+
         with (patch("frappe.sendmail"), patch("frappe.enqueue"),
               patch("frappe.publish_realtime")):
+            creator, participant, outsider = (test_user() for _ in range(3))
+
             def ticket(user):
                 # Helpdesk's native first-ticket tagging requires write access.
                 # Create as Administrator, then exercise permissions as the owner.

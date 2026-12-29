@@ -113,9 +113,9 @@ def preserve_runtime_binds(current, service, volumes):
 
 def deploy(args):
     manifest = verify(args.manifest)
-    if args.environment == "production" and os.environ.get("OFFICE_PRODUCTION_DEPLOY_APPROVED") != "YES":
+    if args.apply and args.environment == "production" and os.environ.get("OFFICE_PRODUCTION_DEPLOY_APPROVED") != "YES":
         raise RuntimeError("Production deployment requires explicit approval")
-    if args.rollback and os.environ.get("OFFICE_SCHEMA_COMPATIBLE") != "YES":
+    if args.apply and args.rollback and os.environ.get("OFFICE_SCHEMA_COMPATIBLE") != "YES":
         raise RuntimeError("Rollback requires explicit schema compatibility confirmation")
     base = ["compose", "--project-name", "office-" + args.environment,
             "--project-directory", args.project_directory, "--env-file", args.env_file]
