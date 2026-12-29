@@ -30,13 +30,16 @@ def check_release_acceptance():
         with (patch("frappe.sendmail"), patch("frappe.enqueue"),
               patch("frappe.publish_realtime")):
             def ticket(user):
-                frappe.set_user(user.name)
+                # Helpdesk's native first-ticket tagging requires write access.
+                # Create as Administrator, then exercise permissions as the owner.
+                frappe.set_user("Administrator")
                 doc = frappe.new_doc("HD Ticket")
                 doc.subject = "Participant release acceptance"
                 doc.raised_by = user.email
                 doc.via_customer_portal = 1
                 doc.status = frappe.db.get_single_value("HD Settings", "default_ticket_status") or "Open"
                 doc.insert(ignore_permissions=True)
+                frappe.db.set_value("HD Ticket", doc.name, "owner", user.name, update_modified=False)
                 return doc.name
 
             first = ticket(creator)
