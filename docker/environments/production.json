@@ -1,0 +1,27 @@
+{
+  "compose_files": [
+    "/srv/office-staging/source/frappe_docker/compose.yaml",
+    "/srv/office-staging/source/frappe_docker/overrides/compose.mariadb.yaml",
+    "/srv/office-staging/source/frappe_docker/overrides/compose.redis.yaml",
+    "/srv/office-production/compose.production.yaml",
+    "/srv/office-production/compose.image.yaml",
+    "/srv/office-production/compose.production-public.yaml",
+    "/home/ubuntu/office-production-releases/20261226-r12/compose.release.yaml",
+    "/home/ubuntu/office-production-releases/20261226-r13/compose.production.yaml",
+    "/home/ubuntu/office-production-releases/frappe-visual-2d75ae5f/compose.visual.json"
+  ],
+  "compose_sha256": {
+    "/home/ubuntu/office-production-releases/20261226-r12/compose.release.yaml": "8d00ee1248d6cbfefaf793f508303e1b0ef3c85c396e9f61283ebbf97c89dc54",
+    "/home/ubuntu/office-production-releases/20261226-r13/compose.production.yaml": "739195334dcb0bff3055da8fcb9d4cef7e0c4a5664a8f45af1345fa32ae73c8e",
+    "/home/ubuntu/office-production-releases/frappe-visual-2d75ae5f/compose.visual.json": "7767caaf476ec28a56c043bac1248766576ba0128bdb2564245faac5f85e0579",
+    "/srv/office-production/compose.image.yaml": "b7ac7836182bdc3bd2ed675cf4fdcb61edad60eeaff59eea025e5fac0b685c58",
+    "/srv/office-production/compose.production-public.yaml": "8d58d04f6fccccad9b282b26184486a70b133234a9f31173a218bc81e5a68a55",
+    "/srv/office-production/compose.production.yaml": "43635217381098f5a10ccd296a5ca3c80d3679b7c805ab2fbeae496cbf326e81",
+    "/srv/office-staging/source/frappe_docker/compose.yaml": "23639b9216b99956ca77943fd94e98ab8500acc0e0b4693af3e542b1cdcd3016",
+    "/srv/office-staging/source/frappe_docker/overrides/compose.mariadb.yaml": "4e936ef4be168ab28e18126642d044cff69464d9b12cef98153d42d22f403db2",
+    "/srv/office-staging/source/frappe_docker/overrides/compose.redis.yaml": "ee757a39ca74e3a56409b4b2c0b22e66877c824aa1c9b4ddcb100300ba2a671b"
+  },
+  "env_file": "/srv/office-production/.env",
+  "environment": "production",
+  "project_directory": "/srv/office-staging/source/frappe_docker"
+}

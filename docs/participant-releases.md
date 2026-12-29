@@ -51,3 +51,16 @@ candidates by default. With `--apply`, it rechecks the manifest, tags and all
 container references before removing eligible release tags without force.
 Unregistered images are never candidates. Volumes, databases and backups are
 never removed.
+
+For this host, prefer the reviewed environment wrapper.
+
+    python3 docker/operate_release.py production /path/to/manifest.json
+
+This validates the SHA-256 of every Compose file before the dry run. The
+environment descriptors are versioned in `docker/environments`. Review and
+commit descriptor changes when a Compose file changes. Environment files remain
+on the host and their contents are never stored in the repository. Add
+`--apply` only after approval. Production requires
+`OFFICE_PRODUCTION_DEPLOY_APPROVED=YES`. For rollback also add `--rollback`
+and explicitly confirm schema compatibility with `OFFICE_SCHEMA_COMPATIBLE=YES`.
+The default state directory is `/var/lib/office-participant-releases`.
