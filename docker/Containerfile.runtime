@@ -33,7 +33,8 @@ RUN mkdir -p /tmp/rahkaran-build \
 
 COPY --chown=frappe:frappe docker/merge_asset_manifest.py /tmp/rahkaran-build/merge_asset_manifest.py
 
-RUN cd apps/frappe \
+RUN bench build --app frappe_rahkaran \
+    && cd apps/frappe \
     && PATH="/home/frappe/.nvm/current/bin:${PATH}" yarn --offline run production --using-cached \
     && cd ../.. \
     && test -d sites/assets \
