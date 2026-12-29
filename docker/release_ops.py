@@ -1,6 +1,7 @@
 """Local Docker release gate, deployment and retention planner. No database migrations."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -89,7 +90,7 @@ def running_services(environment):
     return result
 
 
-def preserve_runtime_binds(current, service, volumes):
+def preserve_runtime_binds(current, service, volumes, extra_volumes):
     """Keep existing unrelated binds when legacy containers differ from Compose."""
     targets = {v["target"]: v for v in volumes}
     for mount in current["Mounts"]:
@@ -107,6 +108,15 @@ def preserve_runtime_binds(current, service, volumes):
             volumes.append(volume)
             targets[target] = volume
             print(f"{service}: preserving existing unrelated bind {target}")
+        elif mount["Type"] == "volume" and mount.get("Name"):
+            # Dockerfile-declared volumes may have anonymous names. Reuse the
+            # exact existing volume so a release never discards its contents.
+            name = mount["Name"]
+            key = "retained_" + hashlib.sha256(name.encode()).hexdigest()[:20]
+            extra_volumes[key] = {"name": name, "external": True}
+            volumes.append({"type": "volume", "source": key, "target": target,
+                            "read_only": not mount["RW"]})
+            print(f"{service}: preserving existing volume {target}")
         else:
             raise RuntimeError(f"{service}: running mount absent from Compose: {target}")
 
@@ -128,6 +138,7 @@ def deploy(args):
     if legacy and (args.environment != "staging" or not args.replace_legacy_oneoffs):
         raise RuntimeError("Running Compose one-off containers require reviewed staging replacement")
     lines = ["services:"]
+    extra_volumes = {}
     for service in SERVICES:
         entry = config["services"][service]
         volumes = []
@@ -140,13 +151,17 @@ def deploy(args):
             volumes.append(volume)
         if entry.get("container_name"):
             raise RuntimeError(f"{service}: fixed container name prevents isolated release")
-        preserve_runtime_binds(current[service], service, volumes)
+        preserve_runtime_binds(current[service], service, volumes, extra_volumes)
         lines += [f"  {service}:", "    image: " + json.dumps(manifest["image"]),
                   "    pull_policy: never", "    volumes: !override " + json.dumps(volumes)]
     # Keep existing data volumes and networks while isolating release container names.
     for kind in ("networks", "volumes"):
         external = {key: {"name": value["name"], "external": True}
                     for key, value in (config.get(kind) or {}).items()}
+        if kind == "volumes":
+            if set(external) & set(extra_volumes):
+                raise RuntimeError("Retained volume key collision")
+            external.update(extra_volumes)
         lines.append(kind + ": !override " + json.dumps(external))
     project = "office-" + args.environment + "-r-" + manifest["image_id"][7:19]
     if args.apply:
