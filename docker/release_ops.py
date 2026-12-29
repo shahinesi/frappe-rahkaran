@@ -66,6 +66,33 @@ def overlaps_app(destination):
     return destination == APP or APP.startswith(destination.rstrip("/") + "/") or destination.startswith(APP + "/")
 
 
+def preserve_runtime_binds(environment, service, volumes):
+    """Keep existing unrelated binds when legacy containers differ from Compose."""
+    ids = docker("ps", "-q", "--filter", "label=com.docker.compose.project=office-" + environment,
+                 "--filter", "label=com.docker.compose.service=" + service).split()
+    if len(ids) != 1:
+        raise RuntimeError(f"{service}: expected exactly one running container")
+    current = json.loads(docker("inspect", ids[0]))[0]
+    targets = {v["target"]: v for v in volumes}
+    for mount in current["Mounts"]:
+        target = mount["Destination"]
+        if target in SHADOW_FILES:
+            continue
+        if overlaps_app(target):
+            raise RuntimeError(f"{service}: unexpected running application mount {target}")
+        if target in targets:
+            if mount["Type"] == "bind" and targets[target].get("source") != mount["Source"]:
+                raise RuntimeError(f"{service}: running bind differs from Compose: {target}")
+        elif mount["Type"] == "bind":
+            volume = {"type": "bind", "source": mount["Source"], "target": target,
+                      "read_only": not mount["RW"]}
+            volumes.append(volume)
+            targets[target] = volume
+            print(f"{service}: preserving existing unrelated bind {target}")
+        else:
+            raise RuntimeError(f"{service}: running mount absent from Compose: {target}")
+
+
 def deploy(args):
     manifest = verify(args.manifest)
     if args.environment == "production" and os.environ.get("OFFICE_PRODUCTION_DEPLOY_APPROVED") != "YES":
@@ -88,6 +115,7 @@ def deploy(args):
             if overlaps_app(target):
                 raise RuntimeError(f"{service}: unexpected application mount {target}")
             volumes.append(volume)
+        preserve_runtime_binds(args.environment, service, volumes)
         lines += [f"  {service}:", "    image: " + json.dumps(manifest["image"]),
                   "    pull_policy: never", "    volumes: !override " + json.dumps(volumes)]
     with tempfile.TemporaryDirectory() as directory:

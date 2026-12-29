@@ -17,6 +17,10 @@ with `--rollback` restores a verified manifest and requires
 `OFFICE_SCHEMA_COMPATIBLE=YES`. Production additionally requires explicit
 `OFFICE_PRODUCTION_DEPLOY_APPROVED=YES` and a successful backup service.
 No migrations are run. Verify application behavior after deployment.
+The deployment preserves existing unrelated bind mounts absent from legacy Compose
+files and rejects unexpected application mounts or conflicting binds. Review the
+printed targets before applying; these legacy mounts require their own migration
+to versioned images.
 
 The legacy deploy and rollback scripts can be guarded with
 `python3 docker/install_release_gate.py` (preview), then `--apply` as root.
