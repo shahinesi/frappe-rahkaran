@@ -24,6 +24,9 @@ with `--rollback` restores a verified manifest and requires
 `OFFICE_SCHEMA_COMPATIBLE=YES`. Production additionally requires explicit
 `OFFICE_PRODUCTION_DEPLOY_APPROVED=YES` and a successful backup service.
 No migrations are run. Verify application behavior after deployment.
+Apply requires `--state-dir DIR`. The pipeline retains the Compose override and
+writes an active pointer after verifying running image IDs. Use the recorded
+override with the recorded Compose files for subsequent Compose operations.
 The deployment preserves existing unrelated bind mounts absent from legacy Compose
 files and rejects unexpected application mounts or conflicting binds. Review the
 printed targets before applying; these legacy mounts require their own migration

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import uuid
 
 
 SERVICES = ("backend", "frontend", "websocket", "queue-short", "queue-long", "scheduler")
@@ -132,9 +133,19 @@ def deploy(args):
         preserve_runtime_binds(args.environment, service, volumes)
         lines += [f"  {service}:", "    image: " + json.dumps(manifest["image"]),
                   "    pull_policy: never", "    volumes: !override " + json.dumps(volumes)]
-    with tempfile.TemporaryDirectory() as directory:
-        override = Path(directory) / "release.yaml"
+    if args.apply:
+        if not args.state_dir:
+            raise RuntimeError("--state-dir is required for deployment")
+        state = Path(args.state_dir).resolve()
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        override = state / f"{args.environment}-{uuid.uuid4().hex}.yaml"
+        temporary = None
+    else:
+        temporary = tempfile.TemporaryDirectory()
+        override = Path(temporary.name) / "release.yaml"
+    try:
         override.write_text("\n".join(lines) + "\n")
+        override.chmod(0o600)
         cmd = base + ["-f", str(override)]
         rendered = json.loads(docker(*cmd, "config", "--format", "json"))
         for service in SERVICES:
@@ -162,7 +173,15 @@ def deploy(args):
             container = json.loads(docker("inspect", ids[0]))[0]
             if container["Image"] != manifest["image_id"]:
                 raise RuntimeError(f"{service}: running image mismatch")
+        write_json(state / f"active-{args.environment}.json", {
+            "manifest": str(Path(args.manifest).resolve()), "image_id": manifest["image_id"],
+            "override": str(override), "compose_files": args.compose_file,
+            "project_directory": args.project_directory, "env_file": args.env_file,
+        })
         print("Deployed and verified image:", manifest["image_id"])
+    finally:
+        if temporary:
+            temporary.cleanup()
 
 
 def retention(args):
@@ -234,6 +253,7 @@ def main():
     run.add_argument("--apply", action="store_true")
     run.add_argument("--rollback", action="store_true")
     run.add_argument("--replace-legacy-oneoffs", action="store_true")
+    run.add_argument("--state-dir", help="Persistent release overrides and active pointers")
     gc = sub.add_parser("retention")
     gc.add_argument("directory")
     gc.add_argument("--keep", type=int, default=3)
