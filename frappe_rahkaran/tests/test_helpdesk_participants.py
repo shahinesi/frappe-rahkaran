@@ -10,6 +10,75 @@ from frappe_rahkaran.helpdesk_participants import (
 )
 
 
+def check_release_acceptance():
+    """Run on staging only; synthetic records are rolled back even on failure."""
+    if frappe.local.site != "office-staging.localhost":
+        frappe.throw("Staging only")
+    from helpdesk.utils import is_agent
+    from helpdesk.helpdesk.doctype.hd_ticket.api import get_one
+
+    original_user = frappe.session.user
+    try:
+        frappe.set_user("Administrator")
+        users = frappe.get_all("User", filters={"enabled": 1, "user_type": "System User"},
+                               fields=["name", "email"], limit_page_length=100)
+        users = [u for u in users if u.name not in ("Administrator", "Guest")
+                 and u.email and not is_agent(u.name)]
+        if len(users) < 3:
+            frappe.throw("Three enabled non-agent staging users are required")
+        creator, participant, outsider = users[:3]
+        with (patch("frappe.sendmail"), patch("frappe.enqueue"),
+              patch("frappe.publish_realtime")):
+            def ticket(user):
+                frappe.set_user(user.name)
+                doc = frappe.new_doc("HD Ticket")
+                doc.subject = "Participant release acceptance"
+                doc.raised_by = user.email
+                doc.via_customer_portal = 1
+                doc.status = frappe.db.get_single_value("HD Settings", "default_ticket_status") or "Open"
+                doc.insert(ignore_permissions=True)
+                return doc.name
+
+            first = ticket(creator)
+            second = ticket(outsider)
+            frappe.set_user(creator.name)
+            assert frappe.has_permission("HD Ticket", "read", first)
+            assert get_one(first)["name"] == first
+            frappe.set_user("Administrator")
+            for field in ("recipients", "cc", "bcc"):
+                frappe.db.savepoint("share_check")
+                share_ticket_with_recipients(frappe._dict(
+                    reference_doctype="HD Ticket", reference_name=first,
+                    sent_or_received="Sent", communication_type="Communication",
+                    **{field: participant.email}))
+                assert frappe.db.exists("DocShare", {"share_doctype": "HD Ticket",
+                    "share_name": first, "user": participant.name, "read": 1})
+                frappe.db.rollback(save_point="share_check")
+            share_ticket_with_recipients(frappe._dict(
+                reference_doctype="HD Ticket", reference_name=first,
+                sent_or_received="Sent", communication_type="Communication", cc=participant.email))
+            frappe.set_user(participant.name)
+            assert frappe.has_permission("HD Ticket", "read", first)
+            assert first in frappe.get_list("HD Ticket", filters={"name": first}, pluck="name")
+            assert get_ticket_for_participant(first)["name"] == first
+            assert get_one(first)["name"] == first
+            assert not frappe.has_permission("HD Ticket", "read", second)
+            assert not frappe.get_list("HD Ticket", filters={"name": second}, pluck="name")
+            try:
+                get_one(second)
+            except frappe.PermissionError:
+                pass
+            else:
+                raise AssertionError("Unrelated ticket was accessible")
+            frappe.set_user(outsider.name)
+            assert not frappe.has_permission("HD Ticket", "read", first)
+        return {"creator": True, "participant": True, "visibility": True,
+                "get_one": True, "denial": True, "isolation": True, "sharing": True}
+    finally:
+        frappe.db.rollback()
+        frappe.set_user(original_user)
+
+
 def check_staging(ticket, participant):
     if frappe.local.site != "office-staging.localhost":
         frappe.throw("This check is restricted to office-staging.localhost")

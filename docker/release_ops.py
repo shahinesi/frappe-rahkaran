@@ -1,0 +1,186 @@
+"""Local Docker release gate, deployment and retention planner. No database migrations."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+SERVICES = ("backend", "frontend", "websocket", "queue-short", "queue-long", "scheduler")
+BENCH = "/home/frappe/frappe-bench"
+APP = BENCH + "/apps/frappe_rahkaran"
+SHADOW_FILES = {
+    APP + "/frappe_rahkaran/" + name
+    for name in ("hooks.py", "helpdesk_participants.py", "tests/test_helpdesk_participants.py")
+}
+
+
+def docker(*args):
+    return subprocess.check_output(["docker", *args], text=True).strip()
+
+
+def inspect(image):
+    return json.loads(docker("image", "inspect", image))[0]
+
+
+def evidence(image):
+    info = inspect(image)
+    labels = info["Config"].get("Labels") or {}
+    raw = docker("run", "--rm", "--network", "none", "--read-only", "--user", "frappe",
+                 "-e", "PYTHONDONTWRITEBYTECODE=1", "--entrypoint", BENCH + "/env/bin/python",
+                 info["Id"], APP + "/docker/participant_integrity.py")
+    result = json.loads(raw)
+    commit = result["commit"]
+    if labels.get("io.shahinesi.rahkaran.commit") != commit:
+        raise RuntimeError("Image application revision does not match installed Git commit")
+    if labels.get("org.opencontainers.image.revision") != commit:
+        raise RuntimeError("OCI revision does not match installed Git commit")
+    if not labels.get("io.shahinesi.base.image-id"):
+        raise RuntimeError("Missing base image provenance")
+    return {**result, "image_id": info["Id"], "repo_digests": sorted(info.get("RepoDigests") or []),
+            "build_timestamp": info["Created"], "base_image_id": labels["io.shahinesi.base.image-id"]}
+
+
+def write_json(path, value):
+    path = Path(path)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+        json.dump(value, f, indent=2, sort_keys=True)
+        f.write("\n")
+        temp = f.name
+    os.replace(temp, path)
+
+
+def verify(path):
+    manifest = json.loads(Path(path).read_text())
+    actual = evidence(manifest["image"])
+    # Registry digests can be added later without changing the local image.
+    for key in actual.keys() - {"repo_digests"}:
+        if actual[key] != manifest[key]:
+            raise RuntimeError(f"Manifest mismatch: {key}")
+    return manifest
+
+
+def overlaps_app(destination):
+    return destination == APP or APP.startswith(destination.rstrip("/") + "/") or destination.startswith(APP + "/")
+
+
+def deploy(args):
+    manifest = verify(args.manifest)
+    if args.environment == "production" and os.environ.get("OFFICE_PRODUCTION_DEPLOY_APPROVED") != "YES":
+        raise RuntimeError("Production deployment requires explicit approval")
+    if args.rollback and os.environ.get("OFFICE_SCHEMA_COMPATIBLE") != "YES":
+        raise RuntimeError("Rollback requires explicit schema compatibility confirmation")
+    base = ["compose", "--project-name", "office-" + args.environment,
+            "--project-directory", args.project_directory, "--env-file", args.env_file]
+    for file in args.compose_file:
+        base += ["-f", file]
+    config = json.loads(docker(*base, "config", "--format", "json"))
+    lines = ["services:"]
+    for service in SERVICES:
+        entry = config["services"][service]
+        volumes = []
+        for volume in entry.get("volumes", []):
+            target = volume["target"]
+            if target in SHADOW_FILES:
+                continue
+            if overlaps_app(target):
+                raise RuntimeError(f"{service}: unexpected application mount {target}")
+            volumes.append(volume)
+        lines += [f"  {service}:", "    image: " + json.dumps(manifest["image"]),
+                  "    pull_policy: never", "    volumes: !override " + json.dumps(volumes)]
+    with tempfile.TemporaryDirectory() as directory:
+        override = Path(directory) / "release.yaml"
+        override.write_text("\n".join(lines) + "\n")
+        cmd = base + ["-f", str(override)]
+        rendered = json.loads(docker(*cmd, "config", "--format", "json"))
+        for service in SERVICES:
+            entry = rendered["services"][service]
+            if inspect(entry["image"])["Id"] != manifest["image_id"]:
+                raise RuntimeError(f"{service}: image changed")
+            if any(overlaps_app(v["target"]) for v in entry.get("volumes", [])):
+                raise RuntimeError(f"{service}: application shadowed")
+        if not args.apply:
+            print("Validated plan; no containers changed")
+            return
+        if args.environment == "production":
+            subprocess.run(["systemctl", "start", "office-production-backup.service"], check=True)
+            status = subprocess.check_output(["systemctl", "show", "office-production-backup.service",
+                                              "-p", "Result", "--value"], text=True).strip()
+            if status != "success":
+                raise RuntimeError("Production backup failed")
+        docker(*cmd, "up", "-d", "--no-deps", *SERVICES)
+        for service in SERVICES:
+            ids = docker(*cmd, "ps", "-q", service).split()
+            if len(ids) != 1:
+                raise RuntimeError(f"{service}: expected one running container")
+            container = json.loads(docker("inspect", ids[0]))[0]
+            if container["Image"] != manifest["image_id"]:
+                raise RuntimeError(f"{service}: running image mismatch")
+        print("Deployed and verified image:", manifest["image_id"])
+
+
+def retention(args):
+    # Only inventory explicitly registered releases; unknown images are never candidates.
+    manifests = [json.loads(p.read_text()) for p in Path(args.directory).glob("*.json")]
+    protected = set()
+    containers = docker("ps", "-aq").split()
+    if containers:
+        protected.update(c["Image"] for c in json.loads(docker("inspect", *containers)))
+    for m in manifests:
+        if m["state"] in ("pending", "active"):
+            protected.add(m["image_id"])
+    verified = sorted((m for m in manifests if m["state"] == "verified-rollback"),
+                      key=lambda m: m["build_timestamp"], reverse=True)
+    protected.update(m["image_id"] for m in verified[:args.keep])
+    candidates = []
+    for m in verified[args.keep:]:
+        if m["image_id"] in protected:
+            continue
+        try:
+            if inspect(m["image_id"])["Id"] != m["image_id"]:
+                continue
+        except subprocess.CalledProcessError:
+            continue
+        candidates.append(m["image_id"])
+    print(json.dumps({"protected": sorted(protected), "review_candidates": sorted(set(candidates)),
+                      "deletion": "none"}, indent=2))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    create = sub.add_parser("create")
+    create.add_argument("image")
+    create.add_argument("manifest")
+    create.add_argument("--state", choices=("pending", "active", "verified-rollback"), default="pending")
+    check = sub.add_parser("verify")
+    check.add_argument("manifest")
+    run = sub.add_parser("deploy")
+    run.add_argument("manifest")
+    run.add_argument("--environment", choices=("staging", "production"), required=True)
+    run.add_argument("--project-directory", required=True)
+    run.add_argument("--env-file", required=True)
+    run.add_argument("--compose-file", action="append", required=True)
+    run.add_argument("--apply", action="store_true")
+    run.add_argument("--rollback", action="store_true")
+    gc = sub.add_parser("retention")
+    gc.add_argument("directory")
+    gc.add_argument("--keep", type=int, default=3)
+    args = parser.parse_args()
+    if args.command == "create":
+        write_json(args.manifest, {**evidence(args.image), "image": args.image, "state": args.state})
+        print("Manifest created:", args.manifest)
+    elif args.command == "verify":
+        print("Verified:", verify(args.manifest)["image_id"])
+    elif args.command == "deploy":
+        deploy(args)
+    else:
+        if args.keep < 0:
+            parser.error("--keep must be nonnegative")
+        retention(args)
+
+
+if __name__ == "__main__":
+    main()
