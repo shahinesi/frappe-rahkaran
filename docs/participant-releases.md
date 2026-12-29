@@ -28,6 +28,9 @@ The deployment preserves existing unrelated bind mounts absent from legacy Compo
 files and rejects unexpected application mounts or conflicting binds. Review the
 printed targets before applying; these legacy mounts require their own migration
 to versioned images.
+The first staging release may require `--replace-legacy-oneoffs` to stop the
+legacy Compose run containers before creating regular services. The stopped
+containers are retained for audit. This flag is unavailable for production.
 
 The legacy deploy and rollback scripts can be guarded with
 `python3 docker/install_release_gate.py` (preview), then `--apply` as root.

@@ -104,6 +104,16 @@ def deploy(args):
     for file in args.compose_file:
         base += ["-f", file]
     config = json.loads(docker(*base, "config", "--format", "json"))
+    legacy = []
+    for service in SERVICES:
+        ids = docker("ps", "-q", "--filter", "label=com.docker.compose.project=office-" + args.environment,
+                     "--filter", "label=com.docker.compose.service=" + service).split()
+        if ids:
+            for container in json.loads(docker("inspect", *ids)):
+                if (container["Config"].get("Labels") or {}).get("com.docker.compose.oneoff", "").lower() == "true":
+                    legacy.append(container["Id"])
+    if legacy and (args.environment != "staging" or not args.replace_legacy_oneoffs):
+        raise RuntimeError("Running Compose one-off containers require reviewed staging replacement")
     lines = ["services:"]
     for service in SERVICES:
         entry = config["services"][service]
@@ -130,7 +140,7 @@ def deploy(args):
             if any(overlaps_app(v["target"]) for v in entry.get("volumes", [])):
                 raise RuntimeError(f"{service}: application shadowed")
         if not args.apply:
-            print("Validated plan; no containers changed")
+            print("Validated plan; legacy staging containers to stop:", legacy)
             return
         if args.environment == "production":
             subprocess.run(["systemctl", "start", "office-production-backup.service"], check=True)
@@ -138,7 +148,9 @@ def deploy(args):
                                               "-p", "Result", "--value"], text=True).strip()
             if status != "success":
                 raise RuntimeError("Production backup failed")
-        docker(*cmd, "up", "-d", "--no-deps", *SERVICES)
+        if legacy:
+            docker("stop", *legacy)
+        docker(*cmd, "up", "-d", "--no-deps", "--force-recreate", *SERVICES)
         for service in SERVICES:
             ids = docker(*cmd, "ps", "-q", service).split()
             if len(ids) != 1:
@@ -193,6 +205,7 @@ def main():
     run.add_argument("--compose-file", action="append", required=True)
     run.add_argument("--apply", action="store_true")
     run.add_argument("--rollback", action="store_true")
+    run.add_argument("--replace-legacy-oneoffs", action="store_true")
     gc = sub.add_parser("retention")
     gc.add_argument("directory")
     gc.add_argument("--keep", type=int, default=3)
