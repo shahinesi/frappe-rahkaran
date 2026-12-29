@@ -71,13 +71,26 @@ def overlaps_app(destination):
     return destination == APP or APP.startswith(destination.rstrip("/") + "/") or destination.startswith(APP + "/")
 
 
-def preserve_runtime_binds(environment, service, volumes):
+def running_services(environment):
+    prefix = "office-" + environment
+    ids = docker("ps", "-q").split()
+    containers = json.loads(docker("inspect", *ids)) if ids else []
+    result = {}
+    for container in containers:
+        labels = container["Config"].get("Labels") or {}
+        project = labels.get("com.docker.compose.project", "")
+        service = labels.get("com.docker.compose.service")
+        if (project == prefix or project.startswith(prefix + "-r-")) and service in SERVICES:
+            if service in result:
+                raise RuntimeError(f"{service}: multiple running containers")
+            result[service] = container
+    if set(result) != set(SERVICES):
+        raise RuntimeError("Expected one running container for every release service")
+    return result
+
+
+def preserve_runtime_binds(current, service, volumes):
     """Keep existing unrelated binds when legacy containers differ from Compose."""
-    ids = docker("ps", "-q", "--filter", "label=com.docker.compose.project=office-" + environment,
-                 "--filter", "label=com.docker.compose.service=" + service).split()
-    if len(ids) != 1:
-        raise RuntimeError(f"{service}: expected exactly one running container")
-    current = json.loads(docker("inspect", ids[0]))[0]
     targets = {v["target"]: v for v in volumes}
     for mount in current["Mounts"]:
         target = mount["Destination"]
@@ -109,14 +122,9 @@ def deploy(args):
     for file in args.compose_file:
         base += ["-f", file]
     config = json.loads(docker(*base, "config", "--format", "json"))
-    legacy = []
-    for service in SERVICES:
-        ids = docker("ps", "-q", "--filter", "label=com.docker.compose.project=office-" + args.environment,
-                     "--filter", "label=com.docker.compose.service=" + service).split()
-        if ids:
-            for container in json.loads(docker("inspect", *ids)):
-                if (container["Config"].get("Labels") or {}).get("com.docker.compose.oneoff", "").lower() == "true":
-                    legacy.append(container["Id"])
+    current = running_services(args.environment)
+    legacy = [c["Id"] for c in current.values()
+              if (c["Config"].get("Labels") or {}).get("com.docker.compose.oneoff", "").lower() == "true"]
     if legacy and (args.environment != "staging" or not args.replace_legacy_oneoffs):
         raise RuntimeError("Running Compose one-off containers require reviewed staging replacement")
     lines = ["services:"]
@@ -130,9 +138,17 @@ def deploy(args):
             if overlaps_app(target):
                 raise RuntimeError(f"{service}: unexpected application mount {target}")
             volumes.append(volume)
-        preserve_runtime_binds(args.environment, service, volumes)
+        if entry.get("container_name"):
+            raise RuntimeError(f"{service}: fixed container name prevents isolated release")
+        preserve_runtime_binds(current[service], service, volumes)
         lines += [f"  {service}:", "    image: " + json.dumps(manifest["image"]),
                   "    pull_policy: never", "    volumes: !override " + json.dumps(volumes)]
+    # Keep existing data volumes and networks while isolating release container names.
+    for kind in ("networks", "volumes"):
+        external = {key: {"name": value["name"], "external": True}
+                    for key, value in (config.get(kind) or {}).items()}
+        lines.append(kind + ": !override " + json.dumps(external))
+    project = "office-" + args.environment + "-r-" + manifest["image_id"][7:19]
     if args.apply:
         if not args.state_dir:
             raise RuntimeError("--state-dir is required for deployment")
@@ -146,7 +162,7 @@ def deploy(args):
     try:
         override.write_text("\n".join(lines) + "\n")
         override.chmod(0o600)
-        cmd = base + ["-f", str(override)]
+        cmd = ["compose", "--project-name", project, *base[3:], "-f", str(override)]
         rendered = json.loads(docker(*cmd, "config", "--format", "json"))
         for service in SERVICES:
             entry = rendered["services"][service]
@@ -163,9 +179,25 @@ def deploy(args):
                                               "-p", "Result", "--value"], text=True).strip()
             if status != "success":
                 raise RuntimeError("Production backup failed")
-        if legacy:
-            docker("stop", *legacy)
-        docker(*cmd, "up", "-d", "--no-deps", "--force-recreate", *SERVICES)
+        if all(c["Image"] == manifest["image_id"] for c in current.values()):
+            print("Requested image is already running")
+            return
+        # Prepare before stopping anything. A release project never touches legacy containers.
+        docker(*cmd, "up", "--no-start", "--no-deps", *SERVICES)
+        prepared = {}
+        for service in SERVICES:
+            ids = docker(*cmd, "ps", "-aq", service).split()
+            if len(ids) != 1 or json.loads(docker("inspect", ids[0]))[0]["Image"] != manifest["image_id"]:
+                raise RuntimeError(f"{service}: prepared image mismatch")
+            prepared[service] = ids[0]
+        previous = [c["Id"] for c in current.values()]
+        docker("stop", "--time", "60", *previous)
+        try:
+            docker(*cmd, "start", *SERVICES)
+        except subprocess.CalledProcessError:
+            docker("stop", "--time", "60", *prepared.values())
+            docker("start", *previous)
+            raise
         for service in SERVICES:
             ids = docker(*cmd, "ps", "-q", service).split()
             if len(ids) != 1:
@@ -176,7 +208,7 @@ def deploy(args):
         write_json(state / f"active-{args.environment}.json", {
             "manifest": str(Path(args.manifest).resolve()), "image_id": manifest["image_id"],
             "override": str(override), "compose_files": args.compose_file,
-            "project_directory": args.project_directory, "env_file": args.env_file,
+            "project_directory": args.project_directory, "env_file": args.env_file, "project": project,
         })
         print("Deployed and verified image:", manifest["image_id"])
     finally:

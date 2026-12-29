@@ -27,6 +27,9 @@ No migrations are run. Verify application behavior after deployment.
 Apply requires `--state-dir DIR`. The pipeline retains the Compose override and
 writes an active pointer after verifying running image IDs. Use the recorded
 override with the recorded Compose files for subsequent Compose operations.
+Each image uses its own Compose project. The pipeline prepares containers against
+the existing networks and volumes before stopping the previous services. This
+avoids name collisions with historical containers.
 The deployment preserves existing unrelated bind mounts absent from legacy Compose
 files and rejects unexpected application mounts or conflicting binds. Review the
 printed targets before applying; these legacy mounts require their own migration
