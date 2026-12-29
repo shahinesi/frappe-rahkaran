@@ -193,7 +193,7 @@ def deploy(args):
         previous = [c["Id"] for c in current.values()]
         docker("stop", "--time", "60", *previous)
         try:
-            docker(*cmd, "start", *SERVICES)
+            docker("start", *prepared.values())
         except subprocess.CalledProcessError:
             docker("stop", "--time", "60", *prepared.values())
             docker("start", *previous)
