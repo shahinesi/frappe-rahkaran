@@ -121,6 +121,16 @@ def preserve_runtime_binds(current, service, volumes, extra_volumes):
             raise RuntimeError(f"{service}: running mount absent from Compose: {target}")
 
 
+def invalidate_assets(container, environment):
+    """Match the legacy deployment's site-scoped asset cache invalidation."""
+    subprocess.run([
+        "docker", "exec", "-u", "frappe", "-w", BENCH, container,
+        "bench", "--site", f"office-{environment}.localhost", "execute",
+        "frappe.client_cache.delete_value", "--args", '["assets_json"]',
+        "--kwargs", '{"shared": True}',
+    ], check=True)
+
+
 def deploy(args):
     manifest = verify(args.manifest)
     if args.apply and args.environment == "production" and os.environ.get("OFFICE_PRODUCTION_DEPLOY_APPROVED") != "YES":
@@ -133,6 +143,8 @@ def deploy(args):
         base += ["-f", file]
     config = json.loads(docker(*base, "config", "--format", "json"))
     current = running_services(args.environment)
+    if len({c["Image"] for c in current.values()}) != 1:
+        raise RuntimeError("Running services have inconsistent images; review before switching")
     legacy = [c["Id"] for c in current.values()
               if (c["Config"].get("Labels") or {}).get("com.docker.compose.oneoff", "").lower() == "true"]
     if legacy and (args.environment != "staging" or not args.replace_legacy_oneoffs):
@@ -206,20 +218,21 @@ def deploy(args):
                 raise RuntimeError(f"{service}: prepared image mismatch")
             prepared[service] = ids[0]
         previous = [c["Id"] for c in current.values()]
-        docker("stop", "--time", "60", *previous)
         try:
+            docker("stop", "--time", "60", *previous)
             docker("start", *prepared.values())
-        except subprocess.CalledProcessError:
-            docker("stop", "--time", "60", *prepared.values())
+            for service in SERVICES:
+                ids = docker(*cmd, "ps", "-q", service).split()
+                if len(ids) != 1:
+                    raise RuntimeError(f"{service}: expected one running container")
+                container = json.loads(docker("inspect", ids[0]))[0]
+                if container["Image"] != manifest["image_id"]:
+                    raise RuntimeError(f"{service}: running image mismatch")
+            invalidate_assets(prepared["backend"], args.environment)
+        except (RuntimeError, subprocess.CalledProcessError):
+            subprocess.run(["docker", "stop", "--time", "60", *prepared.values()], check=False)
             docker("start", *previous)
             raise
-        for service in SERVICES:
-            ids = docker(*cmd, "ps", "-q", service).split()
-            if len(ids) != 1:
-                raise RuntimeError(f"{service}: expected one running container")
-            container = json.loads(docker("inspect", ids[0]))[0]
-            if container["Image"] != manifest["image_id"]:
-                raise RuntimeError(f"{service}: running image mismatch")
         write_json(state / f"active-{args.environment}.json", {
             "manifest": str(Path(args.manifest).resolve()), "image_id": manifest["image_id"],
             "override": str(override), "compose_files": args.compose_file,
