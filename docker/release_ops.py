@@ -39,8 +39,12 @@ def evidence(image):
         raise RuntimeError("OCI revision does not match installed Git commit")
     if not labels.get("io.shahinesi.base.image-id"):
         raise RuntimeError("Missing base image provenance")
+    digest = (info.get("Descriptor") or {}).get("digest")
+    if not digest:
+        raise RuntimeError("Docker did not expose an OCI image manifest digest")
     return {**result, "image_id": info["Id"], "repo_digests": sorted(info.get("RepoDigests") or []),
-            "build_timestamp": info["Created"], "base_image_id": labels["io.shahinesi.base.image-id"]}
+            "image_digest": digest, "build_timestamp": info["Created"],
+            "base_image_id": labels["io.shahinesi.base.image-id"]}
 
 
 def write_json(path, value):
