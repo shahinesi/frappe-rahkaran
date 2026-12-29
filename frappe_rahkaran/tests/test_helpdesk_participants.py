@@ -54,9 +54,25 @@ def check_release_acceptance():
                 assert frappe.db.exists("DocShare", {"share_doctype": "HD Ticket",
                     "share_name": first, "user": participant.name, "read": 1})
                 frappe.db.rollback(save_point="share_check")
-            share_ticket_with_recipients(frappe._dict(
-                reference_doctype="HD Ticket", reference_name=first,
-                sent_or_received="Sent", communication_type="Communication", cc=participant.email))
+            def communication(recipient):
+                return frappe.get_doc({
+                    "doctype": "Communication", "reference_doctype": "HD Ticket",
+                    "reference_name": first, "sent_or_received": "Sent",
+                    "communication_type": "Communication", "communication_medium": "Email",
+                    "sender": "Administrator", "recipients": recipient,
+                    "subject": "Participant release acceptance", "content": "Acceptance test",
+                }).insert(ignore_permissions=True)
+
+            frappe.db.savepoint("insert_event")
+            communication(participant.email)
+            share_filter = {"share_doctype": "HD Ticket", "share_name": first,
+                            "user": participant.name, "read": 1}
+            assert frappe.db.exists("DocShare", share_filter)
+            frappe.db.rollback(save_point="insert_event")
+            message = communication(creator.email)
+            message.cc = participant.email
+            message.save(ignore_permissions=True)
+            assert frappe.db.exists("DocShare", share_filter)
             frappe.set_user(participant.name)
             assert frappe.has_permission("HD Ticket", "read", first)
             assert first in frappe.get_list("HD Ticket", filters={"name": first}, pluck="name")
