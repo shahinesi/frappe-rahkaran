@@ -167,7 +167,8 @@ def deploy(args):
 
 def retention(args):
     # Only inventory explicitly registered releases; unknown images are never candidates.
-    manifests = [json.loads(p.read_text()) for p in Path(args.directory).glob("*.json")]
+    paths = list(Path(args.directory).glob("*.json"))
+    manifests = [json.loads(p.read_text()) for p in paths]
     protected = set()
     containers = docker("ps", "-aq").split()
     if containers:
@@ -188,8 +189,31 @@ def retention(args):
         except subprocess.CalledProcessError:
             continue
         candidates.append(m["image_id"])
+    removed = []
+    if args.apply:
+        for image_id in sorted(set(candidates)):
+            records = [(p, m) for p, m in zip(paths, manifests) if m["image_id"] == image_id]
+            if not records or any(m["state"] != "verified-rollback" for _, m in records):
+                continue
+            info = inspect(image_id)
+            tags = set(info.get("RepoTags") or [])
+            registered = {m["image"] for _, m in records}
+            if not tags or not tags <= registered or any(
+                not t.startswith("office-release/rahkaran:") for t in tags
+            ):
+                continue
+            for path, _ in records:
+                verify(path)
+            for tag in sorted(tags):
+                ids = docker("ps", "-aq").split()
+                if ids and any(c["Image"] == image_id for c in json.loads(docker("inspect", *ids))):
+                    break
+                if inspect(tag)["Id"] != image_id:
+                    break
+                docker("image", "rm", tag)  # No force; Docker also rejects in-use images.
+                removed.append(tag)
     print(json.dumps({"protected": sorted(protected), "review_candidates": sorted(set(candidates)),
-                      "deletion": "none"}, indent=2))
+                      "removed_tags": removed}, indent=2))
 
 
 def main():
@@ -213,6 +237,7 @@ def main():
     gc = sub.add_parser("retention")
     gc.add_argument("directory")
     gc.add_argument("--keep", type=int, default=3)
+    gc.add_argument("--apply", action="store_true", help="Remove only verified, unreferenced release tags")
     args = parser.parse_args()
     if args.command == "create":
         write_json(args.manifest, {**evidence(args.image), "image": args.image, "state": args.state})

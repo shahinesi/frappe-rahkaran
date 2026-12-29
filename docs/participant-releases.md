@@ -41,5 +41,7 @@ Use `release_ops.py retention DIRECTORY --keep 3` to inventory registered releas
 Mark pending and active releases in their manifests, and register verified rollback
 releases as `verified-rollback`. The planner protects every existing container
 reference and the most recent configured rollback releases. It reports review
-candidates only; it never deletes images, volumes, databases, or backups.
-Unregistered images are never candidates.
+candidates by default. With `--apply`, it rechecks the manifest, tags and all
+container references before removing eligible release tags without force.
+Unregistered images are never candidates. Volumes, databases and backups are
+never removed.
