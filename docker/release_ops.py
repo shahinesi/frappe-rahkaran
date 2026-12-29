@@ -133,6 +133,8 @@ def invalidate_assets(container, environment):
 
 def deploy(args):
     manifest = verify(args.manifest)
+    if args.rollback and manifest.get("state") != "verified-rollback":
+        raise RuntimeError("Rollback requires a verified rollback manifest")
     if args.apply and args.environment == "production" and os.environ.get("OFFICE_PRODUCTION_DEPLOY_APPROVED") != "YES":
         raise RuntimeError("Production deployment requires explicit approval")
     if args.apply and args.rollback and os.environ.get("OFFICE_SCHEMA_COMPATIBLE") != "YES":
