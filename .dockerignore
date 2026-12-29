@@ -1,0 +1,6 @@
+**
+!docker/
+!docker/Containerfile.runtime
+!docker/check_hook_imports.py
+!docker/merge_asset_manifest.py
+!docker/patch_hrms_organizational_chart.py

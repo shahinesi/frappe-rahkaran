@@ -1,0 +1,31 @@
+# Participant release procedure
+
+Build from a clean checkout with `docker/build_release.py --base REF --base-id sha256:…`.
+The base must be an approved, complete Frappe runtime. The build fetches the exact
+application commit and checks its hooks in the final runtime. The base ID is recorded
+in the image labels. Retain the base image and its release provenance.
+
+Create a manifest with `python3 docker/release_ops.py create IMAGE MANIFEST`,
+then run `python3 docker/release_ops.py verify MANIFEST`. Manifests contain the
+local image ID and any available registry digests; local image IDs are not registry
+manifest digests. Publish and record a registry digest when using a registry.
+
+Use `release_ops.py deploy MANIFEST --environment staging --project-directory DIR
+--env-file FILE --compose-file FILE` with every approved Compose file in order.
+The default is a dry run. Add `--apply` after reviewing the plan. The same command
+with `--rollback` restores a verified manifest and requires
+`OFFICE_SCHEMA_COMPATIBLE=YES`. Production additionally requires explicit
+`OFFICE_PRODUCTION_DEPLOY_APPROVED=YES` and a successful backup service.
+No migrations are run. Verify application behavior after deployment.
+
+The legacy deploy and rollback scripts can be guarded with
+`python3 docker/install_release_gate.py` (preview), then `--apply` as root.
+The guard preserves dry runs and prevents legacy apply from bypassing the gate.
+Keep the approved checkout and manifests available to operators.
+
+Use `release_ops.py retention DIRECTORY --keep 3` to inventory registered releases.
+Mark pending and active releases in their manifests, and register verified rollback
+releases as `verified-rollback`. The planner protects every existing container
+reference and the most recent configured rollback releases. It reports review
+candidates only; it never deletes images, volumes, databases, or backups.
+Unregistered images are never candidates.
