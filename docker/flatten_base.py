@@ -70,7 +70,7 @@ def main():
     container = out(*create, args.base_id)
     try:
         export = subprocess.Popen(["docker", "container", "export", container], stdout=subprocess.PIPE)
-        cmd = ["docker", "image", "import", "--quiet", "--platform", image["Os"] + "/" + image["Architecture"]]
+        cmd = ["docker", "image", "import", "--platform", image["Os"] + "/" + image["Architecture"]]
         for change in changes:
             cmd += ["--change", change]
         try:
