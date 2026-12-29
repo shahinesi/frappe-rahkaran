@@ -5,6 +5,13 @@ The base must be an approved, complete Frappe runtime. The build fetches the exa
 application commit and checks its hooks in the final runtime. The base ID is recorded
 in the image labels. Retain the base image and its release provenance.
 
+The legacy production base has 443 layers. On this host Docker 29's builder failed
+with `mount options is too long`. For such a base, run
+`docker/flatten_base.py --base REF --base-id sha256:…` first and use its returned
+reference and ID as the build base. It streams the unchanged filesystem and
+restores and checks runtime configuration. It refuses unsupported configuration
+and checks free disk space. Prefer a clean upstream base for future releases.
+
 Create a manifest with `python3 docker/release_ops.py create IMAGE MANIFEST`,
 then run `python3 docker/release_ops.py verify MANIFEST`. Manifests contain the
 local image ID and any available registry digests; local image IDs are not registry
